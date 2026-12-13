@@ -18,8 +18,11 @@
     </style>
 
 
+    <!-- v1.11: abertura com a marca — azul-marinho da tela de entrada e o logo da UBETEC no meio. Fica na tela até a
+         página aparecer (MainActivity: setKeepOnScreenCondition), sem a tela branca/escura de antes. -->
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
-        <item name="android:background">@drawable/splash</item>
+        <item name="windowSplashScreenBackground">@color/ubetec_abertura</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/abertura_icone</item>
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
         <item name="android:windowNoTitle">true</item>

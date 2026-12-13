@@ -2,6 +2,8 @@
 <resources>
     <!-- cor do ícone dos avisos (azul UBETEC) -->
     <color name="ubetec_avisos">#1D4ED8</color>
-    <!-- v1.8: fundo da janela antes da página pintar (azul-marinho da plataforma) -->
-    <color name="ubetec_fundo">#0A1220</color>
+    <!-- v1.8: fundo da janela antes da página pintar (v1.11: o mesmo azul-marinho do topo da tela de entrada) -->
+    <color name="ubetec_fundo">#0A1A42</color>
+    <!-- v1.11: fundo da abertura do app -->
+    <color name="ubetec_abertura">#0A1A42</color>
 </resources>
