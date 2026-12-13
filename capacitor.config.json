@@ -14,7 +14,7 @@
   "plugins": {
     "LocalNotifications": {
       "smallIcon": "ic_stat_ubetec",
-      "iconColor": "#4F46E5"
+      "iconColor": "#1D4ED8"
     }
   }
 }

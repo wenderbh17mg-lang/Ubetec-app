@@ -1,8 +1,19 @@
-# UBETEC — app Android (versão 1.10, empresas e técnicos)
+# UBETEC — app Android (versão 1.11, empresas e técnicos)
 
 App único **UBETEC** (`br.com.ubetec.app`): abre a plataforma em **https://ubetec.com.br** — empresas e técnicos
 entram com o login de sempre. Para o técnico, continua com o GPS em segundo plano durante o expediente/deslocamento,
 microfone e câmera (como o antigo "UBETEC Técnico").
+
+## Novidades da versão 1.11
+
+- **Abertura com a marca**: ao abrir o app aparece o fundo azul-marinho da tela de entrada (#0A1A42) com o logo da
+  UBETEC no meio (o mesmo do ícone: quadrado em degradê #3B82F6 → #1D4ED8, U branco e bolinha #93C5FD). A abertura
+  fica na tela até a página carregar (no máximo 8 s) e esmaece, emendando na animação da plataforma (v199.73), sem a
+  tela vazia de antes. Tema `AppTheme.NoActionBarLaunch` (`windowSplashScreenBackground` + `abertura_icone`) e
+  `SplashScreen.setKeepOnScreenCondition` na `MainActivity`.
+- **"Abrindo a plataforma…" e "Sem conexão"** com o logo e as cores da UBETEC (`www/`).
+- Cor do ícone dos avisos em azul UBETEC (#1D4ED8).
+- versionCode 12.
 
 ## Novidades da versão 1.10
 
