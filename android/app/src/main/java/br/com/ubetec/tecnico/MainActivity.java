@@ -22,6 +22,7 @@ import android.webkit.WebView;
 import androidx.activity.EdgeToEdge;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.splashscreen.SplashScreen;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -59,15 +60,20 @@ import java.util.Locale;
  * v1.9: botão flutuante (BolhaService) — ao sair do app, uma bolinha do UBETEC fica por cima do Waze/Google Maps e
  * volta para o app num toque; some quando o app volta para a frente. Também declara as câmeras de foto e de vídeo
  * (<queries> no manifesto) para o Android 11+ abrir a câmera do celular, não a galeria.
+ *
+ * v1.11: abertura com a marca — fundo azul-marinho e o logo da UBETEC (tema AppTheme.NoActionBarLaunch). Ela fica na
+ * tela até a página terminar de carregar (no máximo 8 s) e some num esmaecer rápido, emendando no topo azul da tela
+ * de entrada da plataforma. Antes aparecia a tela de abertura padrão e depois um fundo vazio enquanto a página carregava.
  */
 public class MainActivity extends BridgeActivity {
     private static final int PEDIDO_NOTIFICACAO = 4101;
     private static volatile JSObject bordas = new JSObject();
     private static volatile MainActivity atual;
-    private int corTopo = 0xFF0A1220, corBase = 0xFF0A1220;   // azul-marinho da plataforma até a página informar
+    private int corTopo = 0xFF0A1A42, corBase = 0xFF0A1A42;   // azul-marinho da abertura até a página informar (v1.11)
     private int faixaTopo = 0, faixaBase = 0;                  // altura (px) das faixas fora da área segura
     private final Handler relogio = new Handler(Looper.getMainLooper());
     private boolean ativa = false;
+    private volatile boolean abrindo = true;                   // v1.11: abertura na tela até a página carregar
 
     /** Última medida das bordas seguras, em pixels de CSS (lida pelo plugin UbetecApp). */
     static JSObject bordasAtuais() { return bordas; }
@@ -75,6 +81,13 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(UbetecAppPlugin.class);
+        // v1.11: abertura com a marca. Instalada antes de tudo; segura a tela até a página carregar (ou 8 s) e esmaece.
+        // Ao girar a tela (atividade recriada) não segura de novo.
+        SplashScreen abertura = SplashScreen.installSplashScreen(this);
+        if (savedInstanceState != null) abrindo = false;
+        abertura.setKeepOnScreenCondition(() -> abrindo);
+        abertura.setOnExitAnimationListener(vista -> vista.getView().animate().alpha(0f).setDuration(220L).withEndAction(vista::remove).start());
+        relogio.postDelayed(() -> abrindo = false, 8000);
         // v1.8: o tema sem barra de título entra ANTES de a janela existir (EdgeToEdge cria a janela com o tema atual)
         setTheme(R.style.AppTheme_NoActionBar);
         EdgeToEdge.enable(this);
@@ -124,7 +137,10 @@ public class MainActivity extends BridgeActivity {
 
         getBridge().addWebViewListener(new WebViewListener() {
             @Override
-            public void onPageLoaded(WebView webView) { injetarBordas(webView); lerCoresDaPagina(); }
+            public void onPageLoaded(WebView webView) {
+                injetarBordas(webView); lerCoresDaPagina();
+                relogio.postDelayed(() -> abrindo = false, 300);   // v1.11: dá tempo de a página pintar antes de tirar a abertura
+            }
         });
     }
 
