@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v1.11: logo da UBETEC na abertura do app — o MESMO desenho do ícone do app e da plataforma: quadrado em degradê
+     azul (#3B82F6 → #1D4ED8), "U" branco e a bolinha azul-clara (#93C5FD). O Android mostra o ícone num quadro de
+     288 dp e recorta num círculo de 192 dp: o quadrado de 136 dp com cantos de 34 dp cabe inteiro dentro dele.
+     Reserva do Android 6 (sem degradê em vetor): cor do meio do degradê. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+    <path
+        android:fillColor="#2C68E7"
+        android:pathData="M110,76 L178,76 A34,34 0 0 1 212,110 L212,178 A34,34 0 0 1 178,212 L110,212 A34,34 0 0 1 76,178 L76,110 A34,34 0 0 1 110,76 Z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="13.6"
+        android:strokeLineCap="round"
+        android:pathData="M118.5,114.25 L118.5,148.25 A25.5,25.5 0 0 0 169.5,148.25 L169.5,114.25" />
+    <path
+        android:fillColor="#93C5FD"
+        android:pathData="M135.07,148.25 A8.93,8.93 0 1,0 152.93,148.25 A8.93,8.93 0 1,0 135.07,148.25 Z" />
+</vector>
