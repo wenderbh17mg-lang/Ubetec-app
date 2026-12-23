@@ -56,6 +56,7 @@ dependencies {
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
     // v1.12: navegação 3D nativa
+    implementation 'androidx.constraintlayout:constraintlayout:2.1.4'   // base da faixa de manobras (MapboxManeuverView)
     def navMapbox = '3.10.0'
     implementation "com.mapbox.navigationcore:android:$navMapbox"
     implementation "com.mapbox.navigationcore:ui-maps:$navMapbox"
