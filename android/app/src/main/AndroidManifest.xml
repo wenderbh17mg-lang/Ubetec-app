@@ -24,6 +24,14 @@
 
         </activity>
 
+        <!-- v1.12: navegação 3D nativa da Mapbox (Mapa UBETEC) -->
+        <activity
+            android:name=".NavegacaoActivity"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|uiMode"
+            android:label="Navegação UBETEC"
+            android:theme="@style/AppTheme.NoActionBar"
+            android:exported="false" />
+
         <!-- v1.3: avisos com o app fechado (Firebase): ícone, cor e canal padrão -->
         <meta-data android:name="com.google.firebase.messaging.default_notification_icon" android:resource="@drawable/ic_stat_avisos" />
         <meta-data android:name="com.google.firebase.messaging.default_notification_color" android:resource="@color/ubetec_avisos" />

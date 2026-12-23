@@ -9,6 +9,7 @@ buildscript {
     dependencies {
         classpath 'com.android.tools.build:gradle:8.7.2'
         classpath 'com.google.gms:google-services:4.4.2'
+        classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.1.20'
 
         // NOTE: Do not place your application dependencies here; they belong
         // in the individual module build.gradle files
@@ -17,10 +18,20 @@ buildscript {
 
 apply from: "variables.gradle"
 
+// v1.12: SDK de navegação da Mapbox. O token de download (DOWNLOADS:READ) vem do secret MAPBOX_DOWNLOADS_TOKEN do
+// GitHub (ou do ~/.gradle/gradle.properties no computador); nunca fica no repositório.
+def tokenMapbox = System.getenv('MAPBOX_DOWNLOADS_TOKEN') ?: (project.findProperty('MAPBOX_DOWNLOADS_TOKEN') ?: '')
+
 allprojects {
     repositories {
         google()
         mavenCentral()
+        maven {
+            url 'https://api.mapbox.com/downloads/v2/releases/maven'
+            authentication { basic(BasicAuthentication) }
+            credentials { username = 'mapbox'; password = tokenMapbox }
+            content { includeGroupByRegex 'com\\.mapbox.*' }
+        }
     }
 }
 

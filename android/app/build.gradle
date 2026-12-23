@@ -1,4 +1,5 @@
 apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
 
 android {
     namespace "br.com.ubetec.tecnico"
@@ -7,15 +8,18 @@ android {
         applicationId "br.com.ubetec.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 12
-        versionName "1.11"
+        versionCode 13
+        versionName "1.12"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }   // v1.12: só celulares (o SDK da Mapbox pesa em cada arquitetura)
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    kotlinOptions { jvmTarget = '21' }
+    packagingOptions { jniLibs { pickFirsts += ['**/libc++_shared.so'] } }
     // v1.2: chave de teste fixa (a mesma em todo build) — assim cada APK novo instala por cima do anterior.
     // Para a Google Play, gere uma chave de produção própria (Android Studio › Generate Signed Bundle) e guarde-a.
     signingConfigs {
@@ -51,6 +55,13 @@ dependencies {
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
+    // v1.12: navegação 3D nativa
+    def navMapbox = '3.10.0'
+    implementation "com.mapbox.navigationcore:android:$navMapbox"
+    implementation "com.mapbox.navigationcore:ui-maps:$navMapbox"
+    implementation "com.mapbox.navigationcore:voice:$navMapbox"
+    implementation "com.mapbox.navigationcore:tripdata:$navMapbox"
+    implementation "com.mapbox.navigationcore:ui-components:$navMapbox"
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"

@@ -1,8 +1,17 @@
-# UBETEC — app Android (versão 1.11, empresas e técnicos)
+# UBETEC — app Android (versão 1.12, empresas e técnicos)
 
 App único **UBETEC** (`br.com.ubetec.app`): abre a plataforma em **https://ubetec.com.br** — empresas e técnicos
 entram com o login de sempre. Para o técnico, continua com o GPS em segundo plano durante o expediente/deslocamento,
 microfone e câmera (como o antigo "UBETEC Técnico").
+
+## Novidades da versão 1.12
+
+- **Navegação 3D nativa da Mapbox** no "Mapa UBETEC" (`NavegacaoActivity.kt`, Navigation SDK v3): mapa 3D com prédios
+  e luz do horário, voz em português, faixas, limite de velocidade, trânsito na rota, novo caminho quando sai dela, e a
+  voz continua com a tela bloqueada. Se faltar token, rota ou GPS, a plataforma abre a navegação de antes.
+- Para compilar: secret `MAPBOX_DOWNLOADS_TOKEN` (escopo DOWNLOADS:READ) no GitHub. O token público (pk.) vem da
+  plataforma (`/api/app/mapa`) e não pode ter restrição de URL.
+- versionCode 13. Só arm64-v8a e armeabi-v7a.
 
 ## Novidades da versão 1.11
 

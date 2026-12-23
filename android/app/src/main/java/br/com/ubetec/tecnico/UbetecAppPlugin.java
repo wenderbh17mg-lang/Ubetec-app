@@ -58,12 +58,51 @@ import com.getcapacitor.annotation.PermissionCallback;
  *    alternativas, erro?} com os eventos "vozParcial" ({sessao, texto}) e "vozEstado" ({sessao, estado}); pararOuvir()
  *    (entrega o que ouviu), cancelarOuvir(); falar({texto, idioma, velocidade, tom, volume}) → {ok, erro?} quando
  *    termina; calar(); abrirAjustesApp() abre os ajustes do UBETEC no Android (microfone bloqueado). Ver VozAndroid.
+ *  - v1.12: navegar({token, id, lat, lng, nome, endereco, escuro}) abre a navegação 3D da Mapbox (NavegacaoActivity);
+ *    evento "navegacao" ({tipo: "chegou"|"checkin"|"saiu"|"erro", id, motivo?}).
  */
 @CapacitorPlugin(
     name = "UbetecApp",
     permissions = { @Permission(alias = "microfone", strings = { Manifest.permission.RECORD_AUDIO }) }
 )
 public class UbetecAppPlugin extends Plugin {
+
+    // ---------- v1.12: navegação 3D nativa da Mapbox ----------
+    private static volatile UbetecAppPlugin atual;
+
+    @Override
+    public void load() { atual = this; }
+
+    /** avisa a página de fora do plugin; guardado (retain) se ela ainda não estiver ouvindo */
+    static void avisar(String evento, JSObject dados) {
+        UbetecAppPlugin p = atual;
+        if (p != null) p.notifyListeners(evento, dados, true);
+    }
+
+    /** navegar({token, id, lat, lng, nome, endereco, escuro}) abre a NavegacaoActivity; o resto vem no evento "navegacao". */
+    @PluginMethod
+    public void navegar(PluginCall call) {
+        String token = call.getString("token", "");
+        Double lat = call.getDouble("lat"), lng = call.getDouble("lng");
+        Activity a = getActivity();
+        if (a == null || token == null || !token.startsWith("pk.") || lat == null || lng == null) { call.reject("Dados da navegação incompletos."); return; }
+        if (androidx.core.content.ContextCompat.checkSelfPermission(a, Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            call.reject("Sem permissão de localização precisa.", "SEM_GPS"); return;
+        }
+        android.os.Bundle d = new android.os.Bundle();
+        d.putString("token", token);
+        d.putString("id", call.getString("id", ""));
+        d.putString("nome", call.getString("nome", ""));
+        d.putString("endereco", call.getString("endereco", ""));
+        d.putDouble("lat", lat);
+        d.putDouble("lng", lng);
+        d.putBoolean("escuro", !Boolean.FALSE.equals(call.getBoolean("escuro", true)));
+        a.runOnUiThread(() -> {
+            BolhaService.ignorarProximaSaida = true;   // é uma tela do próprio app
+            NavegacaoActivity.abrir(a, d);
+            call.resolve();
+        });
+    }
 
     // ---------- v1.10: voz do próprio Android ----------
     private VozAndroid vozAndroid;
@@ -194,6 +233,7 @@ public class UbetecAppPlugin extends Plugin {
         r.put("bolha", true);         // v1.9: sabe mostrar o botão flutuante
         r.put("bolhaPermissao", BolhaService.permitido(getContext()));
         r.put("cameraNativa", true);  // v1.9: <queries> de IMAGE_CAPTURE/VIDEO_CAPTURE no manifesto
+        r.put("navegacao3d", true);   // v1.12: navegação 3D nativa da Mapbox
         r.put("voz", true);           // v1.10: ouvir e falar com a voz do próprio Android
         Vibrator vb = vibrador();
         r.put("temVibrador", vb != null && vb.hasVibrator());

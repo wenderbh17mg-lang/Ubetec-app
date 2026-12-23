@@ -159,6 +159,9 @@ public class MainActivity extends BridgeActivity {
         super.onResume();
         BolhaService.ignorarProximaSaida = false;   // v1.9: a tela do próprio app (ajuste/diálogo) já fechou
         ativa = true; relogio.removeCallbacks(lerCores); relogio.postDelayed(lerCores, 600);
+        // v1.12: tocou no ícone/bolinha com a navegação aberta (o Android fecha a tela de cima): volta para ela
+        android.os.Bundle nav = NavegacaoActivity.getEmAndamento();
+        if (nav != null) { BolhaService.ignorarProximaSaida = true; NavegacaoActivity.abrir(this, nav); }
     }
 
     @Override
