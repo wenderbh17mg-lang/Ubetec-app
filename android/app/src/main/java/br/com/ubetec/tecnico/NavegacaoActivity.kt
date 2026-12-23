@@ -10,6 +10,7 @@ import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
 import android.view.View
@@ -51,6 +52,7 @@ import com.mapbox.maps.plugin.attribution.attribution
 import com.mapbox.maps.plugin.compass.compass
 import com.mapbox.maps.plugin.gestures.gestures
 import com.mapbox.maps.plugin.locationcomponent.LocationComponentConstants
+import com.mapbox.maps.plugin.locationcomponent.OnIndicatorBearingChangedListener
 import com.mapbox.maps.plugin.locationcomponent.OnIndicatorPositionChangedListener
 import com.mapbox.maps.plugin.locationcomponent.location
 import com.mapbox.maps.plugin.logo.logo
@@ -65,6 +67,7 @@ import com.mapbox.navigation.base.route.NavigationRouterCallback
 import com.mapbox.navigation.base.route.RouterFailure
 import com.mapbox.navigation.base.trip.model.RouteLegProgress
 import com.mapbox.navigation.base.trip.model.RouteProgress
+import com.mapbox.navigation.base.trip.model.RouteProgressState
 import com.mapbox.navigation.core.MapboxNavigation
 import com.mapbox.navigation.core.arrival.ArrivalObserver
 import com.mapbox.navigation.core.directions.session.RoutesObserver
@@ -101,6 +104,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * v1.12: navegação 3D nativa da Mapbox ("Mapa UBETEC"). Aberta pelo plugin UbetecApp.navegar({token, lat, lng, nome,
@@ -111,6 +115,8 @@ import kotlin.math.roundToInt
  * Imersão: tela cheia, câmera baixa atrás do veículo (CameraImersiva), veículo ou símbolo da UBETEC em 3D (assets/navegacao,
  * feitos por ferramentas/modelos3d.py), pino 3D no destino, luz do mapa pelo sol de verdade (LuzDoSol), rota que some atrás do veículo e
  * mergulho da rota inteira até a rua no começo. Os botões somem sozinhos; "⋮" ou um toque no mapa traz de volta.
+ * Direção: andando vale o GPS; parado ou bem devagar, vale a direção da rota (Rumo). Quem mexeu no mapa volta sozinho para a
+ * navegação assim que começa a andar.
  * Eventos para a página ("navegacao"): {tipo: "chegou" | "checkin" | "saiu" | "erro", id, motivo?}.
  */
 @OptIn(ExperimentalPreviewMapboxNavigationAPI::class, MapboxExperimental::class)
@@ -121,6 +127,7 @@ class NavegacaoActivity : AppCompatActivity() {
         @JvmStatic var emAndamento: Bundle? = null
         private const val TAG = "UbetecNavegacao"
         private const val PINO = "ubetec-destino"
+        private const val JA = """{"duration":0,"delay":0}"""
         /** O.S. que já teve o mergulho do começo (ao voltar para a tela, vai direto para a rua) */
         private var mergulhou = ""
 
@@ -181,8 +188,13 @@ class NavegacaoActivity : AppCompatActivity() {
     private var luzAtual = "day"
     private var olhouLuz = 0L
     private var sem3d = false
-    private var sobe = false
-    private var giroDoPino = 0.0
+    private var andando = false
+    private var rumoDaRota: Double? = null   // para onde a rota vai no ponto em que o técnico está
+    private var ultima: LocationMatcherResult? = null
+    private var rumoDoIcone = 0.0
+    private var alturaDaChapa = 0.0          // símbolo e seta: chapa que vira a face para a câmera (dp acima do chão; 0 = veículo)
+    private var flutua = false
+    private var semTransicao = false
     private var seguindo = false
     private var vaiMergulhar = false
     private val deitado get() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -203,10 +215,10 @@ class NavegacaoActivity : AppCompatActivity() {
 
         override fun onNewLocationMatcherResult(locationMatcherResult: LocationMatcherResult) {
             val l = locationMatcherResult.enhancedLocation
-            posicao.changePosition(location = l, keyPoints = locationMatcherResult.keyPoints)
             kmh = (l.speed?.takeIf { it.isFinite() } ?: 0.0) * 3.6
-            visao.onLocationChanged(l)
-            moverCamera()
+            ultima = locationMatcherResult
+            mostrarPosicao(locationMatcherResult)
+            verSeAnda()
             velocimetro.mostrar(kmh.roundToInt(), velocidadeApi.updatePostedAndCurrentSpeed(locationMatcherResult, distancia)?.postedSpeed)
             acompanharSol(l.latitude, l.longitude)
             mostrarRua(locationMatcherResult.road.components.firstOrNull { it.text.isNotBlank() }?.text)
@@ -214,11 +226,44 @@ class NavegacaoActivity : AppCompatActivity() {
         }
     }
 
+    /** parado ou bem devagar o GPS não sabe para que lado o carro está virado: ícone e câmera seguem a direção da rota */
+    private fun mostrarPosicao(r: LocationMatcherResult) {
+        val rota = rumoDaRota
+        if (rota != null && kmh < 8) {
+            val l = r.enhancedLocation.toBuilder().bearing(rota).build()
+            posicao.changePosition(location = l, keyPoints = emptyList())
+            visao.onLocationChanged(l)
+        } else {
+            posicao.changePosition(location = r.enhancedLocation, keyPoints = r.keyPoints)
+            visao.onLocationChanged(r.enhancedLocation)
+        }
+        moverCamera()
+    }
+
+    /** começou a andar: a navegação volta sozinha, mesmo que o técnico tenha mexido no mapa */
+    private fun verSeAnda() {
+        val agora = kmh >= 5 || (andando && kmh >= 2)
+        if (agora && !andando && !seguindo && temRota && !chegou) camera.requestNavigationCameraToFollowing()
+        andando = agora
+    }
+
+    /** direção da rota no ponto em que o técnico está; só faz falta devagar */
+    private fun olharRumoDaRota(p: RouteProgress) {
+        val antes = rumoDaRota
+        val passo = p.currentLegProgress?.currentStepProgress
+        val pontos = passo?.stepPoints
+        rumoDaRota = if (p.currentState == RouteProgressState.OFF_ROUTE || kmh >= 12) null
+            else if (passo == null || pontos == null) antes
+            else Rumo.naLinha(pontos.map { doubleArrayOf(it.longitude(), it.latitude()) }, passo.distanceTraveled + 2.0) ?: antes
+        if (antes == null && rumoDaRota != null) ultima?.let { mostrarPosicao(it) }
+    }
+
     // ---------- progresso ----------
     private val aoProgredir = RouteProgressObserver { p ->
         ateManobra = p.currentLegProgress?.currentStepProgress?.distanceRemaining?.toDouble() ?: Double.MAX_VALUE
         visao.onRouteProgressChanged(p)
         visao.evaluate()
+        olharRumoDaRota(p)
         linhaApi.updateWithRouteProgress(p) { v -> mapa.mapboxMap.style?.let { linhaView.renderRouteLineUpdate(it, v) } }
         mapa.mapboxMap.style?.let { setaView.renderManeuverUpdate(it, setaApi.addUpcomingManeuverArrow(p)) }
         if (!chegou) {
@@ -263,12 +308,9 @@ class NavegacaoActivity : AppCompatActivity() {
         }, 2800L)
     }
 
-    /** mexeu no mapa ou abriu "Ver rota": dirigindo, a câmera volta sozinha para a rua */
-    private val voltarParaRua: Runnable = object : Runnable {
-        override fun run() {
-            if (isFinishing || !temRota || chegou || seguindo) return
-            if (kmh > 8) camera.requestNavigationCameraToFollowing() else mapa.postDelayed(this, 4000L)
-        }
+    /** mexeu no mapa ou abriu "Ver rota" andando: a câmera volta sozinha em 6 s (parado, volta quando começar a andar: verSeAnda) */
+    private val voltarParaRua = Runnable {
+        if (!isFinishing && temRota && !chegou && !seguindo && andando) camera.requestNavigationCameraToFollowing()
     }
 
     /** esconde as barras do Android; passar o dedo da borda mostra de novo por alguns segundos */
@@ -302,35 +344,42 @@ class NavegacaoActivity : AppCompatActivity() {
         if (lateral.visibility == View.VISIBLE) { lateral.removeCallbacks(esconderOpcoes); esconderOpcoes.run() } else mostrarOpcoes()
     }
 
-    /** o símbolo da UBETEC flutua de leve enquanto anda; o pino do destino flutua sempre e fica de frente para a câmera */
-    private val flutuar: Runnable = object : Runnable {
-        override fun run() {
-            if (isFinishing) return
-            sobe = !sobe
-            val vista = mapa.mapboxMap.cameraState
-            val altura = if (sobe) 5.0 * metrosPorPonto(vista.zoom) else 0.0
-            val anda = seguindo && kmh >= 3 && ajuste("icone", "ubetec") == "ubetec" && ajuste("movimento", "sim") == "sim"
-            animar(LocationComponentConstants.MODEL_LAYER, "model-translation", 0.0, 0.0, if (anda) altura else 0.0)
-            animar(PINO, "model-translation", 0.0, 0.0, altura)
-            giroDoPino += ((vista.bearing - giroDoPino) % 360 + 540) % 360 - 180   // sempre pelo caminho mais curto
-            animar(PINO, "model-rotation", 90.0 - vista.pitch, 0.0, giroDoPino)
-            mapa.postDelayed(this, 1100L)
+    private val aoGirar = OnIndicatorBearingChangedListener { rumo -> rumoDoIcone = rumo; acertarModelos() }
+
+    /**
+     * A cada quadro: o símbolo e a seta viram a face para a câmera (nunca aparecem pelas costas) e o símbolo flutua de leve
+     * enquanto anda; o pino do destino fica em pé, de frente.
+     */
+    private fun acertarModelos() {
+        val estilo = mapa.mapboxMap.style ?: return
+        val vista = mapa.mapboxMap.cameraState
+        val metros = metrosPorPonto(vista.zoom)
+        val onda = if (andando) 2.5 * (1 + sin(SystemClock.uptimeMillis() / 350.0)) else 0.0
+        val icone = LocationComponentConstants.MODEL_LAYER
+        if (alturaDaChapa > 0 && !sem3d && estilo.styleLayerExists(icone)) {
+            if (!semTransicao) {
+                semTransicao = true
+                estilo.setStyleLayerProperty(icone, "model-translation-transition", Value.valueOf(hashMapOf("duration" to Value.valueOf(0L), "delay" to Value.valueOf(0L))))
+            }
+            val giro = Rumo.inclinar(rumoDoIcone, vista.bearing, vista.pitch)
+            medida(estilo, icone, "model-rotation", giro[0], giro[1], 0.0)
+            medida(estilo, icone, "model-translation", 0.0, 0.0, (alturaDaChapa + if (flutua) onda else 0.0) * metros)
+        }
+        if (estilo.styleLayerExists(PINO)) {
+            medida(estilo, PINO, "model-rotation", 90.0 - vista.pitch, 0.0, vista.bearing)
+            medida(estilo, PINO, "model-translation", 0.0, 0.0, onda * metros)
         }
     }
 
-    /** muda uma medida (x, y, z) de um modelo 3D do mapa, deslizando até a próxima batida */
-    private fun animar(camada: String, medida: String, x: Double, y: Double, z: Double) {
-        val estilo = mapa.mapboxMap.style ?: return
-        if (!estilo.styleLayerExists(camada)) return
-        estilo.setStyleLayerProperty(camada, "$medida-transition", Value.valueOf(hashMapOf("duration" to Value.valueOf(1050L), "delay" to Value.valueOf(0L))))
-        estilo.setStyleLayerProperty(camada, medida, Value.valueOf(listOf(Value.valueOf(x), Value.valueOf(y), Value.valueOf(z))))
+    private fun medida(estilo: Style, camada: String, nome: String, x: Double, y: Double, z: Double) {
+        estilo.setStyleLayerProperty(camada, nome, Value.valueOf(listOf(Value.valueOf(x), Value.valueOf(y), Value.valueOf(z))))
     }
 
     /** pino 3D em pé no destino: dá para ver de longe quando entra na rua certa */
     private fun colocarPino(estilo: Style) {
         estilo.addStyleModel(PINO, "asset://navegacao/destino.glb")
         val fonte = """{"type":"geojson","data":{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[${destino.longitude()},${destino.latitude()}]}}}"""
-        val camada = """{"id":"$PINO","type":"model","slot":"top","source":"$PINO","layout":{"model-id":"$PINO"},"paint":{"model-scale":${escalaDoModelo(15.0)},"model-emissive-strength":${brilho()}}}"""
+        val camada = """{"id":"$PINO","type":"model","slot":"top","source":"$PINO","layout":{"model-id":"$PINO"},"paint":{"model-scale":${escalaDoModelo(15.0)},"model-emissive-strength":${brilho()},"model-rotation-transition":$JA,"model-translation-transition":$JA}}"""
         Value.fromJson(fonte).value?.let { estilo.addStyleSource(PINO, it) }
         Value.fromJson(camada).value?.let { v -> estilo.addStyleLayer(v, null).error?.let { Log.w(TAG, "pino: $it") } }
     }
@@ -653,7 +702,7 @@ class NavegacaoActivity : AppCompatActivity() {
             seguindo = e == NavigationCameraState.FOLLOWING || e == NavigationCameraState.TRANSITION_TO_FOLLOWING
             btCentro.visibility = if (seguindo || !temRota || chegou) View.GONE else View.VISIBLE
             mapa.removeCallbacks(voltarParaRua)
-            if (!seguindo) mapa.postDelayed(voltarParaRua, 12000L)
+            if (!seguindo) mapa.postDelayed(voltarParaRua, 6000L)
         }
 
         manobraApi = MapboxManeuverApi(MapboxDistanceFormatter(distancia))
@@ -662,7 +711,8 @@ class NavegacaoActivity : AppCompatActivity() {
         // no Mapbox Standard a rota entra no "slot" do meio: por cima das ruas e por baixo dos prédios e nomes
         // e com um brilho em volta; o que fica atrás do veículo ou de um prédio aparece só de leve
         linhaView = MapboxRouteLineView(MapboxRouteLineViewOptions.Builder(this).slotName("middle").lineDepthOcclusionFactor(0.85)
-            .routeLineBlurEnabled(true).routeLineBlurWidth(16.0).routeLineBlurOpacity(0.5).build())
+            .routeLineBlurEnabled(true).routeLineBlurWidth(16.0).routeLineBlurOpacity(0.5)
+            .originWaypointIcon(R.drawable.nav_vazio).build())   // na partida já está o ícone do técnico
         setaView = MapboxRouteArrowView(RouteArrowOptions.Builder(this).withSlotName("middle").build())
 
         mapa.scalebar.enabled = false
@@ -672,12 +722,14 @@ class NavegacaoActivity : AppCompatActivity() {
             puckBearingEnabled = true
             enabled = true
             addOnIndicatorPositionChangedListener(aoAndar)
+            addOnIndicatorBearingChangedListener(aoGirar)
         }
         aplicarIcone()
         // o modelo 3D não abriu neste celular: volta para o ícone plano (nunca fica sem ícone)
         mapa.mapboxMap.subscribeMapLoadingError { e ->
             if (!sem3d && e.message.contains(".glb", true) && !e.message.contains("destino", true)) { Log.w(TAG, "modelo 3D: ${e.message}"); sem3d = true; aplicarIcone() }
         }
+        mapa.mapboxMap.subscribeCameraChanged { acertarModelos() }
         mapa.gestures.addOnMapClickListener { mostrarOpcoes(); false }
         mapa.mapboxMap.setCamera(CameraOptions.Builder().center(destino).zoom(14.0).pitch(45.0).build())
         mapa.mapboxMap.loadStyle(Style.STANDARD) { estilo ->
@@ -690,7 +742,6 @@ class NavegacaoActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() = encerrar("saiu")
         })
-        mapa.postDelayed(flutuar, 3000L)
         if (!token.startsWith("pk.")) falhar("token", null)
         else mapa.postDelayed({ if (!temRota && !isFinishing) falhar("tempo", null) }, 45000L)
     }
@@ -726,6 +777,9 @@ class NavegacaoActivity : AppCompatActivity() {
     private fun aplicarIcone() {
         val icone = ajuste("icone", "ubetec").takeIf { it in IconeNavegacao.ICONES } ?: "ubetec"
         val cor = ajuste("cor", "azul").takeIf { it in IconeNavegacao.CORES } ?: "azul"
+        alturaDaChapa = when (icone) { "ubetec" -> 31.0; "seta" -> 24.0; else -> 0.0 }
+        flutua = icone == "ubetec" && ajuste("movimento", "sim") == "sim"
+        semTransicao = false
         mapa.location.updateSettings {
             if (sem3d) {
                 locationPuck = LocationPuck2D(bearingImage = ImageHolder.from(IconeNavegacao.desenhar(icone, cor, dp(58))))
@@ -736,12 +790,14 @@ class NavegacaoActivity : AppCompatActivity() {
                 locationPuck = LocationPuck3D(
                     modelUri = "asset://navegacao/${icone}_$cor.glb",
                     modelScaleExpression = escalaDoModelo(IconeNavegacao.PONTOS_POR_UNIDADE[icone] ?: 19.0),
-                    modelRotation = listOf(0f, 0f, 0f),   // os modelos já nascem virados para a frente
+                    modelTranslation = listOf(0f, 0f, (alturaDaChapa * metrosPorPonto(mapa.mapboxMap.cameraState.zoom)).toFloat()),
+                    modelRotation = listOf(if (alturaDaChapa > 0) -34f else 0f, 0f, 0f),   // os modelos já nascem virados para a frente
                     modelScaleMode = ModelScaleMode.MAP,
                     modelEmissiveStrength = brilho()
                 )
             }
         }
+        acertarModelos()
     }
 
     private fun aplicarLuz() {
@@ -794,7 +850,7 @@ class NavegacaoActivity : AppCompatActivity() {
             "Comércios no mapa: ${LUGARES[ajuste("lugares", "nao")]}" to { escolher("Comércios e pontos de ônibus no mapa", "lugares", "nao", LUGARES) { aplicarLugares() } },
             "Prédios em 3D: ${PREDIOS[ajuste("predios", "sim")]}" to { escolher("Prédios em 3D", "predios", "sim", PREDIOS) { aplicarLugares() } },
             "Trocar a voz" to { trocarVoz() })
-        if (icone == "ubetec") itens.add(2, "Movimento do símbolo: ${MOVIMENTOS[ajuste("movimento", "sim")]}" to { escolher("Movimento do símbolo", "movimento", "sim", MOVIMENTOS) { } })
+        if (icone == "ubetec") itens.add(2, "Movimento do símbolo: ${MOVIMENTOS[ajuste("movimento", "sim")]}" to { escolher("Movimento do símbolo", "movimento", "sim", MOVIMENTOS) { aplicarIcone() } })
         AlertDialog.Builder(this).setTitle("Personalizar a navegação")
             .setItems(itens.map { it.first }.toTypedArray()) { _, i -> itens[i].second() }
             .setNegativeButton("Fechar", null).show()
@@ -839,9 +895,10 @@ class NavegacaoActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        listOf(flutuar, voltarParaRua).forEach { mapa.removeCallbacks(it) }
+        mapa.removeCallbacks(voltarParaRua)
         lateral.removeCallbacks(esconderOpcoes)
         mapa.location.removeOnIndicatorPositionChangedListener(aoAndar)
+        mapa.location.removeOnIndicatorBearingChangedListener(aoGirar)
         super.onDestroy()
         manobraApi.cancel()
         linhaApi.cancel()

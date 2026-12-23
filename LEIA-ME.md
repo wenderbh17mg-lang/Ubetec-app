@@ -12,6 +12,8 @@ microfone e câmera (como o antigo "UBETEC Técnico").
 - **Imersão**: tela cheia; câmera baixa atrás do veículo, com horizonte e prédios em 3D, que afasta com a velocidade e
   sobe perto das curvas (`CameraImersiva.kt`); luz do mapa pelo sol de verdade no lugar (`LuzDoSol.kt`); começo com a rota
   inteira e mergulho até a rua; o trecho percorrido some; os botões somem sozinhos ("⋮" ou um toque no mapa traz de volta).
+  Quem mexeu no mapa volta sozinho para a navegação quando começa a andar (ou em 6 s, se já estava andando).
+  Parado, o ícone e a câmera apontam para onde a rota vai; andando, vale o GPS (`Rumo.kt`).
   Com o celular deitado, a manobra e o painel ficam numa coluna à esquerda e o mapa aparece inteiro.
 - **Ícone em 3D**: símbolo da UBETEC (padrão), seta, carro, furgão e moto, em 5 cores (`assets/navegacao/*.glb`). São
   desenhos próprios, gerados por `python3 ferramentas/modelos3d.py`. Se o modelo não abrir, aparece o ícone plano.

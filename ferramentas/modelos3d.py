@@ -222,10 +222,10 @@ def letra_u(lado, meia, n=12, pontas=6, cu=0., cv=0.):
     return contorno, [certo(tuple(d(p) for p in t)) for t in tris]
 
 
-def inclinado(graus, y0, z0=0.):
-    """leva (u, v, h) para o mundo: chapa inclinada, com a frente mais alta (quem vem atrás vê a face)"""
-    s, c = math.sin(math.radians(graus)), math.cos(math.radians(graus))
-    return lambda u, v, h: np.array([u, y0 + v * s + h * c, z0 - v * c + h * s])
+def deitado(meio):
+    """leva (u, v, h) para o mundo: chapa deitada, com o meio da espessura na origem. O app sobe a chapa e inclina a face
+    para a câmera, seja qual for o rumo (Rumo.inclinar): o símbolo nunca aparece pelas costas"""
+    return lambda u, v, h: np.array([u, h - meio, -v])
 
 
 # ---------- modelos ----------
@@ -238,7 +238,7 @@ def simbolo(cor):
     m.material('cor', rgb(cor), .45)
     m.material('ponto', rgb('#93C5FD'), .4)
     L = 3.0
-    T = inclinado(34, 1.62)
+    T = deitado(.30)
     # base branca: quadrado de cantos redondos + ponta que mostra o sentido
     m.placa('branco', quadrado(L + .42, .92), 0, .30, T, quadrado(L + .30, .86), .06)
     base = L / 2 + .02
@@ -249,7 +249,7 @@ def simbolo(cor):
     c, t = letra_u(L, .060 * L)
     m.placa('branco', c, .56, .78, T, topo=t)
     m.placa('ponto', disco(.0657 * L, cv=-.03125 * L), .56, .82, T)
-    # fundo da chapa (aparece no alto das ladeiras)
+    # fundo da chapa
     f = quadrado(L + .42, .92)
     for i in range(1, len(f) - 1): m.tri('branco', T(*f[0], 0), T(*f[i + 1], 0), T(*f[i], 0))
     return m
@@ -258,7 +258,7 @@ def simbolo(cor):
 def seta(cor):
     m = Modelo()
     m.material('branco', (1, 1, 1), .5); m.material('claro', clarear(cor, .22), .45); m.material('cor', rgb(cor), .45); m.material('tras', escurecer(cor, .22), .5)
-    T = inclinado(24, 1.0)
+    T = deitado(.30)
     m.placa('branco', [(0, 2.95), (-2.35, -2.5), (0, -1.35), (2.35, -2.5)], 0, .28, T, topo=[((0, 2.95), (-2.35, -2.5), (0, -1.35)), ((0, 2.95), (0, -1.35), (2.35, -2.5))])
     p, e, d, n, c = T(0, 2.45, .27), T(-1.9, -2.02, .27), T(1.9, -2.02, .27), T(0, -1.02, .27), T(0, -.35, 1.25)
     m.tri('claro', p, e, c); m.tri('cor', p, c, d); m.tri('tras', e, n, c); m.tri('tras', n, d, c)
