@@ -19,7 +19,10 @@ android {
         }
     }
     kotlinOptions { jvmTarget = '21' }
-    packagingOptions { jniLibs { pickFirsts += ['**/libc++_shared.so'] } }
+    packagingOptions { jniLibs {
+        pickFirsts += ['**/libc++_shared.so']
+        useLegacyPackaging = true   // bibliotecas da Mapbox compactadas dentro do APK: download de ~40 MB em vez de ~85 MB
+    } }
     // v1.2: chave de teste fixa (a mesma em todo build) — assim cada APK novo instala por cima do anterior.
     // Para a Google Play, gere uma chave de produção própria (Android Studio › Generate Signed Bundle) e guarde-a.
     signingConfigs {
