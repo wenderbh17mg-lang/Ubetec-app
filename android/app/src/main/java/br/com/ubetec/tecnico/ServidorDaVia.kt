@@ -42,7 +42,8 @@ class ServidorDaVia(private val api: String, private val chave: String) {
         if (rumo != null) corpo.put("rumo", rumo)
         pedir("/app/avisos-via", corpo) { codigo, r ->
             val certo = codigo in 200..299
-            depois(certo, r?.optString(if (certo) "mensagem" else "erro").orEmpty().ifEmpty { if (certo) "Aviso enviado." else "Sem internet. O aviso não foi enviado." })
+            val reserva = when { certo -> "Aviso enviado."; recusado -> "Seu login venceu. Entre de novo para avisar."; codigo == 0 -> "Sem internet. O aviso não foi enviado."; else -> "O aviso não foi enviado. Tente de novo." }
+            depois(certo, if (recusado) reserva else r?.optString(if (certo) "mensagem" else "erro").orEmpty().ifEmpty { reserva })
         }
     }
 
