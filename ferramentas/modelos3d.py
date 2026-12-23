@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Modelos 3D da navegação do app (v1.12): símbolo da UBETEC, seta, carro, furgão e moto.
+"""Modelos 3D da navegação do app (v1.12): símbolo da UBETEC, seta, carro, furgão, moto e o pino do destino.
 
 Desenhos próprios, gerados por código (nenhum arquivo de terceiros).
 Uso:  python3 ferramentas/modelos3d.py      (precisa de numpy)
-Saída: android/app/src/main/assets/navegacao/<icone>_<cor>.glb
+Saída: android/app/src/main/assets/navegacao/<icone>_<cor>.glb e destino.glb
 
 Eixos do glTF: Y para cima. A FRENTE aponta para -Z, que no mapa da Mapbox é o norte com rotação 0.
 Unidade: metro. O tamanho na tela é acertado no app (NavegacaoActivity.escalaDoModelo).
@@ -182,6 +182,12 @@ def quadrado(l, r, n=7, cu=0., cv=0., a=None):
 
 def disco(r, n=20, cu=0., cv=0.):
     return [(cu + r * math.cos(2 * math.pi * i / n), cv + r * math.sin(2 * math.pi * i / n)) for i in range(n)]
+
+
+def pino(raio, cy, bico, n=28):
+    """contorno do pino de mapa: bico embaixo e cabeça redonda, com as retas encostando de leve na cabeça"""
+    a = math.asin(raio / (cy - bico))
+    return [(0, bico)] + [(raio * math.cos(-a + (math.pi + 2 * a) * i / n), cy + raio * math.sin(-a + (math.pi + 2 * a) * i / n)) for i in range(n + 1)]
 
 
 def letra_u(lado, meia, n=12, pontas=6, cu=0., cv=0.):
@@ -378,6 +384,18 @@ def moto(cor):
     return m
 
 
+def destino():
+    """pino em pé, igual dos dois lados; o app vira a face para quem está chegando"""
+    m = Modelo()
+    m.material('branco', (1, 1, 1), .5); m.material('cor', rgb('#0F7A55'), .45); m.material('lado', escurecer('#0F7A55', .25), .5)
+    for s in (1, -1):
+        T = lambda u, v, h, s=s: np.array([s * u, v, s * h])
+        m.placa('branco', pino(1.50, 3.60, .25), 0, .26, T, pino(1.44, 3.60, .35), .05)
+        m.placa('cor', pino(1.24, 3.60, .78), .24, .42, T, pino(1.18, 3.60, .88), .05, lados='lado')
+        m.placa('branco', disco(.56, 26, cv=3.60), .40, .48, T)
+    return m
+
+
 MODELOS = {'ubetec': simbolo, 'seta': seta, 'carro': carro, 'furgao': furgao, 'moto': moto}
 
 if __name__ == '__main__':
@@ -388,4 +406,6 @@ if __name__ == '__main__':
             p = os.path.join(SAIDA, f'{nome}_{cor}.glb')
             n = f(h).salvar(p); total += os.path.getsize(p)
             if cor == 'azul': print(f'{nome}: {n} triângulos, {os.path.getsize(p) / 1024:.0f} KB')
-    print(f'{len(MODELOS) * len(CORES)} arquivos, {total / 1024:.0f} KB')
+    p = os.path.join(SAIDA, 'destino.glb')
+    print(f'destino: {destino().salvar(p)} triângulos, {os.path.getsize(p) / 1024:.0f} KB'); total += os.path.getsize(p)
+    print(f'{len(MODELOS) * len(CORES) + 1} arquivos, {total / 1024:.0f} KB')

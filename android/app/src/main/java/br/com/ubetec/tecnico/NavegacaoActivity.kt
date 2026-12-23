@@ -98,6 +98,7 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
@@ -108,7 +109,7 @@ import kotlin.math.roundToInt
  * fica no app. O GPS para a empresa continua no serviço de sempre (BackgroundGeolocation, na página).
  *
  * Imersão: tela cheia, câmera baixa atrás do veículo (CameraImersiva), veículo ou símbolo da UBETEC em 3D (assets/navegacao,
- * feitos por ferramentas/modelos3d.py), luz do mapa pelo sol de verdade (LuzDoSol), rota que some atrás do veículo e
+ * feitos por ferramentas/modelos3d.py), pino 3D no destino, luz do mapa pelo sol de verdade (LuzDoSol), rota que some atrás do veículo e
  * mergulho da rota inteira até a rua no começo. Os botões somem sozinhos; "⋮" ou um toque no mapa traz de volta.
  * Eventos para a página ("navegacao"): {tipo: "chegou" | "checkin" | "saiu" | "erro", id, motivo?}.
  */
@@ -119,6 +120,7 @@ class NavegacaoActivity : AppCompatActivity() {
         /** dados da navegação aberta: se o Android fechar só esta tela (ícone do app, bolinha), a MainActivity reabre */
         @JvmStatic var emAndamento: Bundle? = null
         private const val TAG = "UbetecNavegacao"
+        private const val PINO = "ubetec-destino"
         /** O.S. que já teve o mergulho do começo (ao voltar para a tela, vai direto para a rua) */
         private var mergulhou = ""
 
@@ -179,9 +181,13 @@ class NavegacaoActivity : AppCompatActivity() {
     private var luzAtual = "day"
     private var olhouLuz = 0L
     private var sem3d = false
-    private var alturaDoIcone = 0.0
+    private var sobe = false
+    private var giroDoPino = 0.0
     private var seguindo = false
     private var vaiMergulhar = false
+    private val deitado get() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    private var recorteEsq = 0   // câmera do celular ou barra na lateral, com ele deitado
+    private var recorteDir = 0
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).roundToInt()
 
@@ -296,21 +302,37 @@ class NavegacaoActivity : AppCompatActivity() {
         if (lateral.visibility == View.VISIBLE) { lateral.removeCallbacks(esconderOpcoes); esconderOpcoes.run() } else mostrarOpcoes()
     }
 
-    /** o símbolo da UBETEC flutua de leve enquanto anda; parado, descansa */
+    /** o símbolo da UBETEC flutua de leve enquanto anda; o pino do destino flutua sempre e fica de frente para a câmera */
     private val flutuar: Runnable = object : Runnable {
         override fun run() {
             if (isFinishing) return
-            val anda = !sem3d && seguindo && kmh >= 3 && ajuste("icone", "ubetec") == "ubetec" && ajuste("movimento", "sim") == "sim"
-            val nova = if (anda && alturaDoIcone == 0.0) 5.0 * metrosPorPonto(cam.zoom) else 0.0
-            if (nova != alturaDoIcone) {
-                alturaDoIcone = nova
-                mapa.mapboxMap.style?.takeIf { it.styleLayerExists(LocationComponentConstants.MODEL_LAYER) }?.let { e ->
-                    e.setStyleLayerProperty(LocationComponentConstants.MODEL_LAYER, "model-translation-transition", Value.valueOf(hashMapOf("duration" to Value.valueOf(1050L), "delay" to Value.valueOf(0L))))
-                    e.setStyleLayerProperty(LocationComponentConstants.MODEL_LAYER, "model-translation", Value.valueOf(listOf(Value.valueOf(0.0), Value.valueOf(0.0), Value.valueOf(nova))))
-                }
-            }
+            sobe = !sobe
+            val vista = mapa.mapboxMap.cameraState
+            val altura = if (sobe) 5.0 * metrosPorPonto(vista.zoom) else 0.0
+            val anda = seguindo && kmh >= 3 && ajuste("icone", "ubetec") == "ubetec" && ajuste("movimento", "sim") == "sim"
+            animar(LocationComponentConstants.MODEL_LAYER, "model-translation", 0.0, 0.0, if (anda) altura else 0.0)
+            animar(PINO, "model-translation", 0.0, 0.0, altura)
+            giroDoPino += ((vista.bearing - giroDoPino) % 360 + 540) % 360 - 180   // sempre pelo caminho mais curto
+            animar(PINO, "model-rotation", 90.0 - vista.pitch, 0.0, giroDoPino)
             mapa.postDelayed(this, 1100L)
         }
+    }
+
+    /** muda uma medida (x, y, z) de um modelo 3D do mapa, deslizando até a próxima batida */
+    private fun animar(camada: String, medida: String, x: Double, y: Double, z: Double) {
+        val estilo = mapa.mapboxMap.style ?: return
+        if (!estilo.styleLayerExists(camada)) return
+        estilo.setStyleLayerProperty(camada, "$medida-transition", Value.valueOf(hashMapOf("duration" to Value.valueOf(1050L), "delay" to Value.valueOf(0L))))
+        estilo.setStyleLayerProperty(camada, medida, Value.valueOf(listOf(Value.valueOf(x), Value.valueOf(y), Value.valueOf(z))))
+    }
+
+    /** pino 3D em pé no destino: dá para ver de longe quando entra na rua certa */
+    private fun colocarPino(estilo: Style) {
+        estilo.addStyleModel(PINO, "asset://navegacao/destino.glb")
+        val fonte = """{"type":"geojson","data":{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[${destino.longitude()},${destino.latitude()}]}}}"""
+        val camada = """{"id":"$PINO","type":"model","slot":"top","source":"$PINO","layout":{"model-id":"$PINO"},"paint":{"model-scale":${escalaDoModelo(15.0)},"model-emissive-strength":${brilho()}}}"""
+        Value.fromJson(fonte).value?.let { estilo.addStyleSource(PINO, it) }
+        Value.fromJson(camada).value?.let { v -> estilo.addStyleLayer(v, null).error?.let { Log.w(TAG, "pino: $it") } }
     }
 
     /** quantos metros cabem em 1 ponto da tela, no zoom z */
@@ -518,11 +540,6 @@ class NavegacaoActivity : AppCompatActivity() {
 
         painel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply {
-                setColor(corFundo)
-                val r = dp(22).toFloat()
-                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
-            }
             elevation = dp(10).toFloat()
         }
         btCentro = botao("Voltar para a navegação", Color.parseColor("#2563EB"), Color.WHITE) { camera.requestNavigationCameraToFollowing() }
@@ -558,30 +575,51 @@ class NavegacaoActivity : AppCompatActivity() {
 
         ViewCompat.setOnApplyWindowInsetsListener(raiz) { _, w ->
             val s = w.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            topo.setPadding(s.left + dp(12), s.top + dp(10), s.right + dp(12), 0)
-            painel.setPadding(s.left + dp(18), dp(16), s.right + dp(18), s.bottom + dp(16))
-            painel.post { ajustarMargens() }
+            recorteEsq = s.left
+            recorteDir = s.right
+            topo.setPadding(s.left + dp(12), s.top + dp(10), if (deitado) 0 else s.right + dp(12), 0)
+            painel.setPadding(s.left + dp(18), dp(16), if (deitado) dp(18) else s.right + dp(18), s.bottom + dp(16))
+            organizar()
             WindowInsetsCompat.CONSUMED
         }
         painel.addOnLayoutChangeListener { _, _, t, _, b, _, ot, _, ob -> if (b - t != ob - ot) painel.post { ajustarMargens() } }
         return raiz
     }
 
-    /** a câmera, o logo e os créditos da Mapbox ficam livres do painel de baixo e da faixa da manobra */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        ViewCompat.requestApplyInsets(painel)
+        organizar()
+    }
+
+    /** celular deitado: a manobra e o painel ficam numa coluna à esquerda e o mapa aparece inteiro à direita */
+    private fun organizar() {
+        val larg = if (deitado) recorteEsq + min(dp(380), (resources.displayMetrics.widthPixels * 0.42).roundToInt()) else MATCH_PARENT
+        listOf(topo, painel).forEach { v -> (v.layoutParams as FrameLayout.LayoutParams).let { it.width = larg; v.layoutParams = it } }
+        val r = dp(22).toFloat()
+        painel.background = GradientDrawable().apply {
+            setColor(corFundo)
+            cornerRadii = floatArrayOf(if (deitado) 0f else r, if (deitado) 0f else r, r, r, 0f, 0f, 0f, 0f)
+        }
+        painel.post { ajustarMargens() }
+    }
+
+    /** a câmera, o logo e os créditos da Mapbox ficam livres do painel e da faixa da manobra */
     private fun ajustarMargens() {
         if (!::visao.isInitialized) return
-        val baixo = painel.height.toDouble()
-        val deitado = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val cima = if (deitado) dp(70).toDouble() else dp(190).toDouble()
+        val baixo = if (deitado) 0 else painel.height
+        val coluna = if (deitado) painel.width else 0
         // o veículo fica no terço de baixo da tela: sobra rua e horizonte pela frente
-        visao.followingPadding = EdgeInsets(cima, dp(40).toDouble(), baixo + dp(if (deitado) 30 else 88), dp(40).toDouble())
-        visao.overviewPadding = EdgeInsets(cima, dp(50).toDouble(), baixo + dp(40), dp(50).toDouble())
+        visao.followingPadding = margens(if (deitado) dp(60) else dp(190), coluna + dp(40), baixo + dp(if (deitado) 64 else 88), dp(40))
+        visao.overviewPadding = margens(if (deitado) dp(40) else dp(190), coluna + dp(50), baixo + dp(if (deitado) 50 else 40), dp(50))
         visao.evaluate()
-        (velocimetro.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = baixo.toInt() + dp(32); velocimetro.layoutParams = it }
-        (lateral.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = baixo.toInt() + dp(4); lateral.layoutParams = it }
-        mapa.logo.updateSettings { marginBottom = (baixo + dp(8)).toFloat() }
-        mapa.attribution.updateSettings { marginBottom = (baixo + dp(8)).toFloat() }
+        (velocimetro.layoutParams as FrameLayout.LayoutParams).let { it.marginStart = coluna + dp(10); it.bottomMargin = baixo + dp(32); velocimetro.layoutParams = it }
+        (lateral.layoutParams as FrameLayout.LayoutParams).let { it.marginEnd = recorteDir + dp(12); it.bottomMargin = baixo + dp(4); lateral.layoutParams = it }
+        mapa.logo.updateSettings { marginLeft = (coluna + dp(4)).toFloat(); marginBottom = (baixo + dp(8)).toFloat() }
+        mapa.attribution.updateSettings { marginLeft = (coluna + dp(92)).toFloat(); marginBottom = (baixo + dp(8)).toFloat() }
     }
+
+    private fun margens(cima: Int, esq: Int, baixo: Int, dir: Int) = EdgeInsets(cima.toDouble(), esq.toDouble(), baixo.toDouble(), dir.toDouble())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // o token precisa existir antes de o mapa nascer
@@ -638,13 +676,14 @@ class NavegacaoActivity : AppCompatActivity() {
         aplicarIcone()
         // o modelo 3D não abriu neste celular: volta para o ícone plano (nunca fica sem ícone)
         mapa.mapboxMap.subscribeMapLoadingError { e ->
-            if (!sem3d && e.message.contains(".glb", true)) { Log.w(TAG, "modelo 3D: ${e.message}"); sem3d = true; aplicarIcone() }
+            if (!sem3d && e.message.contains(".glb", true) && !e.message.contains("destino", true)) { Log.w(TAG, "modelo 3D: ${e.message}"); sem3d = true; aplicarIcone() }
         }
         mapa.gestures.addOnMapClickListener { mostrarOpcoes(); false }
         mapa.mapboxMap.setCamera(CameraOptions.Builder().center(destino).zoom(14.0).pitch(45.0).build())
         mapa.mapboxMap.loadStyle(Style.STANDARD) { estilo ->
             aplicarLuz()
             aplicarLugares()
+            colocarPino(estilo)
             linhaView.initializeLayers(estilo)
             linhaApi.getRouteDrawData { v -> linhaView.renderRouteDrawData(estilo, v) }
         }
@@ -687,7 +726,6 @@ class NavegacaoActivity : AppCompatActivity() {
     private fun aplicarIcone() {
         val icone = ajuste("icone", "ubetec").takeIf { it in IconeNavegacao.ICONES } ?: "ubetec"
         val cor = ajuste("cor", "azul").takeIf { it in IconeNavegacao.CORES } ?: "azul"
-        alturaDoIcone = 0.0
         mapa.location.updateSettings {
             if (sem3d) {
                 locationPuck = LocationPuck2D(bearingImage = ImageHolder.from(IconeNavegacao.desenhar(icone, cor, dp(58))))
@@ -700,13 +738,20 @@ class NavegacaoActivity : AppCompatActivity() {
                     modelScaleExpression = escalaDoModelo(IconeNavegacao.PONTOS_POR_UNIDADE[icone] ?: 19.0),
                     modelRotation = listOf(0f, 0f, 0f),   // os modelos já nascem virados para a frente
                     modelScaleMode = ModelScaleMode.MAP,
-                    modelEmissiveStrength = when (luzAtual) { "day" -> 0.25f; "dawn" -> 0.45f; "dusk" -> 0.55f; else -> 0.8f }
+                    modelEmissiveStrength = brilho()
                 )
             }
         }
     }
 
-    private fun aplicarLuz() { mapa.mapboxMap.style?.setStyleImportConfigProperty("basemap", "lightPreset", Value.valueOf(luzAtual)) }
+    private fun aplicarLuz() {
+        val estilo = mapa.mapboxMap.style ?: return
+        estilo.setStyleImportConfigProperty("basemap", "lightPreset", Value.valueOf(luzAtual))
+        if (estilo.styleLayerExists(PINO)) estilo.setStyleLayerProperty(PINO, "model-emissive-strength", Value.valueOf(brilho().toDouble()))
+    }
+
+    /** luz própria dos modelos 3D: mais forte quando o mapa escurece */
+    private fun brilho() = when (luzAtual) { "day" -> 0.25f; "dawn" -> 0.45f; "dusk" -> 0.55f; else -> 0.8f }
 
     /** comércios e pontos de ônibus: escondidos por padrão, para sobrar a rua; prédios em 3D: à vista por padrão */
     private fun aplicarLugares() {

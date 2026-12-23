@@ -12,8 +12,10 @@ microfone e câmera (como o antigo "UBETEC Técnico").
 - **Imersão**: tela cheia; câmera baixa atrás do veículo, com horizonte e prédios em 3D, que afasta com a velocidade e
   sobe perto das curvas (`CameraImersiva.kt`); luz do mapa pelo sol de verdade no lugar (`LuzDoSol.kt`); começo com a rota
   inteira e mergulho até a rua; o trecho percorrido some; os botões somem sozinhos ("⋮" ou um toque no mapa traz de volta).
+  Com o celular deitado, a manobra e o painel ficam numa coluna à esquerda e o mapa aparece inteiro.
 - **Ícone em 3D**: símbolo da UBETEC (padrão), seta, carro, furgão e moto, em 5 cores (`assets/navegacao/*.glb`). São
   desenhos próprios, gerados por `python3 ferramentas/modelos3d.py`. Se o modelo não abrir, aparece o ícone plano.
+  No destino fica um pino 3D em pé (`destino.glb`), que dá para ver de longe.
 - **Personalizar** (guardado por usuário no celular): ícone, cor, câmera, luz, comércios, prédios em 3D e voz.
 - **Voz natural** (`VozNavegacao.kt`): a melhor voz em português do Android; sem internet, a que está no aparelho.
 - Para compilar: secret `MAPBOX_DOWNLOADS_TOKEN` (escopo DOWNLOADS:READ) no GitHub. O token público (pk.) vem da
