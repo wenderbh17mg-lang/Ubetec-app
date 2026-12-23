@@ -2,7 +2,7 @@ name: Gerar APK UBETEC
 on:
   workflow_dispatch:
   push:
-    branches: [main, master]
+    branches: [main, master, nav-mapbox]
 permissions:
   contents: write
 jobs:
@@ -26,6 +26,8 @@ jobs:
       - name: Preparar o projeto Android
         run: npx cap sync android
       - name: Compilar o APK
+        env:
+          MAPBOX_DOWNLOADS_TOKEN: ${{ secrets.MAPBOX_DOWNLOADS_TOKEN }}
         run: chmod +x android/gradlew && cd android && ./gradlew assembleDebug --no-daemon --stacktrace
       - name: Versao do app
         id: v
@@ -37,7 +39,9 @@ jobs:
         with:
           name: UBETEC-apk
           path: UBETEC.apk
+      # só a main vira versão para os celulares; nos ramos de teste o APK fica em Artifacts
       - name: Publicar em Releases
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.v.outputs.nome }}-c${{ steps.v.outputs.codigo }}-b${{ github.run_number }}
