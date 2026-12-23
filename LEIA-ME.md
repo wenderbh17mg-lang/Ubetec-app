@@ -31,7 +31,8 @@ microfone e câmera (como o antigo "UBETEC Técnico").
 - **Voz natural** (`VozNavegacao.kt`): a melhor voz em português do Android; sem internet, a que está no aparelho.
 - Para compilar: secret `MAPBOX_DOWNLOADS_TOKEN` (escopo DOWNLOADS:READ) no GitHub. O token público (pk.) vem da
   plataforma (`/api/app/mapa`) e não pode ter restrição de URL.
-- versionCode 13. Só arm64-v8a e armeabi-v7a.
+- versionCode 13. Só arm64-v8a e armeabi-v7a. As bibliotecas da Mapbox vão compactadas no APK (`useLegacyPackaging` no
+  `build.gradle`): o download tem cerca de 41 MB (sem isso, 85 MB).
 
 ## Novidades da versão 1.11
 
