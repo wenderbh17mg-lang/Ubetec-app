@@ -6,9 +6,16 @@ microfone e câmera (como o antigo "UBETEC Técnico").
 
 ## Novidades da versão 1.12
 
-- **Navegação 3D nativa da Mapbox** no "Mapa UBETEC" (`NavegacaoActivity.kt`, Navigation SDK v3): mapa 3D com prédios
-  e luz do horário, voz em português, faixas, limite de velocidade, trânsito na rota, novo caminho quando sai dela, e a
-  voz continua com a tela bloqueada. Se faltar token, rota ou GPS, a plataforma abre a navegação de antes.
+- **Navegação 3D nativa da Mapbox** no "Mapa UBETEC" (`NavegacaoActivity.kt`, Navigation SDK v3): voz em português,
+  faixas, limite de velocidade, trânsito na rota, rota mais rápida quando aparece, novo caminho quando sai dela, e a voz
+  continua com a tela bloqueada. Se faltar token, rota ou GPS, a plataforma abre a navegação de antes.
+- **Imersão**: tela cheia; câmera baixa atrás do veículo, com horizonte e prédios em 3D, que afasta com a velocidade e
+  sobe perto das curvas (`CameraImersiva.kt`); luz do mapa pelo sol de verdade no lugar (`LuzDoSol.kt`); começo com a rota
+  inteira e mergulho até a rua; o trecho percorrido some; os botões somem sozinhos ("⋮" ou um toque no mapa traz de volta).
+- **Ícone em 3D**: símbolo da UBETEC (padrão), seta, carro, furgão e moto, em 5 cores (`assets/navegacao/*.glb`). São
+  desenhos próprios, gerados por `python3 ferramentas/modelos3d.py`. Se o modelo não abrir, aparece o ícone plano.
+- **Personalizar** (guardado por usuário no celular): ícone, cor, câmera, luz, comércios, prédios em 3D e voz.
+- **Voz natural** (`VozNavegacao.kt`): a melhor voz em português do Android; sem internet, a que está no aparelho.
 - Para compilar: secret `MAPBOX_DOWNLOADS_TOKEN` (escopo DOWNLOADS:READ) no GitHub. O token público (pk.) vem da
   plataforma (`/api/app/mapa`) e não pode ter restrição de URL.
 - versionCode 13. Só arm64-v8a e armeabi-v7a.

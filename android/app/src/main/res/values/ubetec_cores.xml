@@ -6,4 +6,7 @@
     <color name="ubetec_fundo">#0A1A42</color>
     <!-- v1.11: fundo da abertura do app -->
     <color name="ubetec_abertura">#0A1A42</color>
+    <!-- v1.12: faixa das manobras na navegação 3D (azul UBETEC) e a manobra seguinte, um tom abaixo -->
+    <color name="nav_manobra">#1E40AF</color>
+    <color name="nav_manobra_seguinte">#172F7D</color>
 </resources>

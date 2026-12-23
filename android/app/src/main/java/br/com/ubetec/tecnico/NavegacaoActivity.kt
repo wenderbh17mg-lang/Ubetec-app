@@ -5,14 +5,20 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityManager
+import android.widget.ArrayAdapter
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -22,6 +28,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.getcapacitor.JSObject
 import com.mapbox.api.directions.v5.DirectionsCriteria
 import com.mapbox.api.directions.v5.models.Bearing
@@ -34,11 +41,17 @@ import com.mapbox.maps.CameraOptions
 import com.mapbox.maps.EdgeInsets
 import com.mapbox.maps.ImageHolder
 import com.mapbox.maps.MapView
+import com.mapbox.maps.MapboxExperimental
 import com.mapbox.maps.Style
 import com.mapbox.maps.plugin.LocationPuck2D
+import com.mapbox.maps.plugin.LocationPuck3D
+import com.mapbox.maps.plugin.ModelScaleMode
 import com.mapbox.maps.plugin.animation.camera
 import com.mapbox.maps.plugin.attribution.attribution
 import com.mapbox.maps.plugin.compass.compass
+import com.mapbox.maps.plugin.gestures.gestures
+import com.mapbox.maps.plugin.locationcomponent.LocationComponentConstants
+import com.mapbox.maps.plugin.locationcomponent.OnIndicatorPositionChangedListener
 import com.mapbox.maps.plugin.locationcomponent.location
 import com.mapbox.maps.plugin.logo.logo
 import com.mapbox.maps.plugin.scalebar.scalebar
@@ -65,12 +78,13 @@ import com.mapbox.navigation.core.trip.session.RouteProgressObserver
 import com.mapbox.navigation.core.trip.session.VoiceInstructionsObserver
 import com.mapbox.navigation.tripdata.maneuver.api.MapboxManeuverApi
 import com.mapbox.navigation.tripdata.speedlimit.api.MapboxSpeedInfoApi
+import com.mapbox.navigation.ui.components.maneuver.model.ManeuverViewOptions
 import com.mapbox.navigation.ui.components.maneuver.view.MapboxManeuverView
-import com.mapbox.navigation.ui.components.speedlimit.view.MapboxSpeedInfoView
 import com.mapbox.navigation.ui.maps.camera.NavigationCamera
 import com.mapbox.navigation.ui.maps.camera.data.MapboxNavigationViewportDataSource
 import com.mapbox.navigation.ui.maps.camera.lifecycle.NavigationBasicGesturesHandler
 import com.mapbox.navigation.ui.maps.camera.state.NavigationCameraState
+import com.mapbox.navigation.ui.maps.camera.transition.NavigationCameraTransitionOptions
 import com.mapbox.navigation.ui.maps.location.NavigationLocationProvider
 import com.mapbox.navigation.ui.maps.route.arrow.api.MapboxRouteArrowApi
 import com.mapbox.navigation.ui.maps.route.arrow.api.MapboxRouteArrowView
@@ -80,10 +94,11 @@ import com.mapbox.navigation.ui.maps.route.line.api.MapboxRouteLineView
 import com.mapbox.navigation.ui.maps.route.line.model.MapboxRouteLineApiOptions
 import com.mapbox.navigation.ui.maps.route.line.model.MapboxRouteLineViewOptions
 import java.text.SimpleDateFormat
-import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
@@ -91,15 +106,21 @@ import kotlin.math.roundToInt
  * endereco, escuro}). Mapa Mapbox Standard (prédios, árvores e luz do horário), voz em português, faixas, limite de
  * velocidade, trânsito na rota e novo caminho sozinho quando sai dela. O token público (pk.) vem da plataforma e não
  * fica no app. O GPS para a empresa continua no serviço de sempre (BackgroundGeolocation, na página).
+ *
+ * Imersão: tela cheia, câmera baixa atrás do veículo (CameraImersiva), veículo ou símbolo da UBETEC em 3D (assets/navegacao,
+ * feitos por ferramentas/modelos3d.py), luz do mapa pelo sol de verdade (LuzDoSol), rota que some atrás do veículo e
+ * mergulho da rota inteira até a rua no começo. Os botões somem sozinhos; "⋮" ou um toque no mapa traz de volta.
  * Eventos para a página ("navegacao"): {tipo: "chegou" | "checkin" | "saiu" | "erro", id, motivo?}.
  */
-@OptIn(ExperimentalPreviewMapboxNavigationAPI::class)
+@OptIn(ExperimentalPreviewMapboxNavigationAPI::class, MapboxExperimental::class)
 class NavegacaoActivity : AppCompatActivity() {
 
     companion object {
         /** dados da navegação aberta: se o Android fechar só esta tela (ícone do app, bolinha), a MainActivity reabre */
         @JvmStatic var emAndamento: Bundle? = null
         private const val TAG = "UbetecNavegacao"
+        /** O.S. que já teve o mergulho do começo (ao voltar para a tela, vai direto para a rua) */
+        private var mergulhou = ""
 
         @JvmStatic fun abrir(c: Context, dados: Bundle) {
             emAndamento = dados
@@ -121,7 +142,7 @@ class NavegacaoActivity : AppCompatActivity() {
 
     private lateinit var mapa: MapView
     private lateinit var manobra: MapboxManeuverView
-    private lateinit var velocidade: MapboxSpeedInfoView
+    private lateinit var velocimetro: VelocimetroView
     private lateinit var topo: LinearLayout
     private lateinit var painel: LinearLayout
     private lateinit var lateral: LinearLayout
@@ -130,7 +151,7 @@ class NavegacaoActivity : AppCompatActivity() {
     private lateinit var aviso: TextView
     private lateinit var btCentro: TextView
     private lateinit var btVoz: TextView
-    private lateinit var btTrocar: TextView
+    private lateinit var btOpcoes: TextView
     private lateinit var btRapida: TextView
     private lateinit var rua: TextView
     private var maisRapida: NavigationRoute? = null
@@ -151,6 +172,17 @@ class NavegacaoActivity : AppCompatActivity() {
     }
     private val posicao = NavigationLocationProvider()
 
+    // imersão
+    private val cam = CameraImersiva()
+    private var kmh = 0.0
+    private var ateManobra = Double.MAX_VALUE
+    private var luzAtual = "day"
+    private var olhouLuz = 0L
+    private var sem3d = false
+    private var alturaDoIcone = 0.0
+    private var seguindo = false
+    private var vaiMergulhar = false
+
     private fun dp(v: Int) = (v * resources.displayMetrics.density).roundToInt()
 
     // ---------- voz ----------
@@ -166,9 +198,11 @@ class NavegacaoActivity : AppCompatActivity() {
         override fun onNewLocationMatcherResult(locationMatcherResult: LocationMatcherResult) {
             val l = locationMatcherResult.enhancedLocation
             posicao.changePosition(location = l, keyPoints = locationMatcherResult.keyPoints)
+            kmh = (l.speed?.takeIf { it.isFinite() } ?: 0.0) * 3.6
             visao.onLocationChanged(l)
-            visao.evaluate()
-            velocidadeApi.updatePostedAndCurrentSpeed(locationMatcherResult, distancia)?.let { velocidade.render(it) }
+            moverCamera()
+            velocimetro.mostrar(kmh.roundToInt(), velocidadeApi.updatePostedAndCurrentSpeed(locationMatcherResult, distancia)?.postedSpeed)
+            acompanharSol(l.latitude, l.longitude)
             mostrarRua(locationMatcherResult.road.components.firstOrNull { it.text.isNotBlank() }?.text)
             if (!pediuRota) pedirRota(l)
         }
@@ -176,8 +210,10 @@ class NavegacaoActivity : AppCompatActivity() {
 
     // ---------- progresso ----------
     private val aoProgredir = RouteProgressObserver { p ->
+        ateManobra = p.currentLegProgress?.currentStepProgress?.distanceRemaining?.toDouble() ?: Double.MAX_VALUE
         visao.onRouteProgressChanged(p)
         visao.evaluate()
+        linhaApi.updateWithRouteProgress(p) { v -> mapa.mapboxMap.style?.let { linhaView.renderRouteLineUpdate(it, v) } }
         mapa.mapboxMap.style?.let { setaView.renderManeuverUpdate(it, setaApi.addUpcomingManeuverArrow(p)) }
         if (!chegou) {
             val m = manobraApi.getManeuvers(p)
@@ -190,6 +226,95 @@ class NavegacaoActivity : AppCompatActivity() {
             procurarMaisRapida()
         }
     }
+
+    /** o trecho já percorrido some atrás do veículo */
+    private val aoAndar = OnIndicatorPositionChangedListener { ponto ->
+        val v = linhaApi.updateTraveledRouteLine(ponto)
+        mapa.mapboxMap.style?.let { linhaView.renderRouteLineUpdate(it, v) }
+    }
+
+    // ---------- imersão ----------
+    private fun visaoEscolhida() = when (ajuste("visao", "imersiva")) {
+        "alta" -> CameraImersiva.Visao.ALTA
+        "cima" -> CameraImersiva.Visao.DE_CIMA
+        else -> CameraImersiva.Visao.IMERSIVA
+    }
+
+    private fun moverCamera(direto: Boolean = false) {
+        cam.passo(visaoEscolhida(), kmh, ateManobra, direto)
+        visao.followingZoomPropertyOverride(cam.zoom)
+        visao.followingPitchPropertyOverride(cam.inclinacao)
+        visao.evaluate()
+    }
+
+    /** começo da viagem: mostra a rota inteira e desce até a rua */
+    private fun mergulhar() {
+        if (mergulhou == osId) { camera.requestNavigationCameraToFollowing(); return }
+        mergulhou = osId
+        camera.requestNavigationCameraToOverview(NavigationCameraTransitionOptions.Builder().maxDuration(1200L).build())
+        mapa.postDelayed({
+            if (!isFinishing) camera.requestNavigationCameraToFollowing(NavigationCameraTransitionOptions.Builder().maxDuration(2800L).build())
+        }, 2800L)
+    }
+
+    /** mexeu no mapa ou abriu "Ver rota": dirigindo, a câmera volta sozinha para a rua */
+    private val voltarParaRua: Runnable = object : Runnable {
+        override fun run() {
+            if (isFinishing || !temRota || chegou || seguindo) return
+            if (kmh > 8) camera.requestNavigationCameraToFollowing() else mapa.postDelayed(this, 4000L)
+        }
+    }
+
+    /** esconde as barras do Android; passar o dedo da borda mostra de novo por alguns segundos */
+    private fun telaCheia() {
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) telaCheia()
+    }
+
+    private val esconderOpcoes = Runnable {
+        lateral.animate().alpha(0f).setDuration(350L).withEndAction { lateral.visibility = View.GONE }.start()
+    }
+
+    private fun mostrarOpcoes() {
+        lateral.removeCallbacks(esconderOpcoes)
+        lateral.animate().cancel()
+        lateral.visibility = View.VISIBLE
+        lateral.alpha = 1f
+        // com o leitor de tela ligado os botões ficam sempre à vista
+        val leitor = getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
+        if (!leitor.isTouchExplorationEnabled) lateral.postDelayed(esconderOpcoes, 7000L)
+    }
+
+    private fun alternarOpcoes() {
+        if (lateral.visibility == View.VISIBLE) { lateral.removeCallbacks(esconderOpcoes); esconderOpcoes.run() } else mostrarOpcoes()
+    }
+
+    /** o símbolo da UBETEC flutua de leve enquanto anda; parado, descansa */
+    private val flutuar: Runnable = object : Runnable {
+        override fun run() {
+            if (isFinishing) return
+            val anda = !sem3d && seguindo && kmh >= 3 && ajuste("icone", "ubetec") == "ubetec" && ajuste("movimento", "sim") == "sim"
+            val nova = if (anda && alturaDoIcone == 0.0) 5.0 * metrosPorPonto(cam.zoom) else 0.0
+            if (nova != alturaDoIcone) {
+                alturaDoIcone = nova
+                mapa.mapboxMap.style?.takeIf { it.styleLayerExists(LocationComponentConstants.MODEL_LAYER) }?.let { e ->
+                    e.setStyleLayerProperty(LocationComponentConstants.MODEL_LAYER, "model-translation-transition", Value.valueOf(hashMapOf("duration" to Value.valueOf(1050L), "delay" to Value.valueOf(0L))))
+                    e.setStyleLayerProperty(LocationComponentConstants.MODEL_LAYER, "model-translation", Value.valueOf(listOf(Value.valueOf(0.0), Value.valueOf(0.0), Value.valueOf(nova))))
+                }
+            }
+            mapa.postDelayed(this, 1100L)
+        }
+    }
+
+    /** quantos metros cabem em 1 ponto da tela, no zoom z */
+    private fun metrosPorPonto(z: Double) = 78271.516964 * cos(Math.toRadians(destino.latitude())) / 2.0.pow(z)
 
     /** nome da rua em que o técnico está, logo acima do painel */
     private fun mostrarRua(nome: String?) {
@@ -237,6 +362,7 @@ class NavegacaoActivity : AppCompatActivity() {
             linhaApi.setNavigationRoutes(r.navigationRoutes) { v -> mapa.mapboxMap.style?.let { linhaView.renderRouteDrawData(it, v) } }
             visao.onRouteChanged(r.navigationRoutes.first())
             visao.evaluate()
+            if (vaiMergulhar) { vaiMergulhar = false; mergulhar() }
         } else {
             mapa.mapboxMap.style?.let { s ->
                 linhaApi.clearRouteLine { v -> linhaView.renderClearRouteLineValue(s, v) }
@@ -317,15 +443,16 @@ class NavegacaoActivity : AppCompatActivity() {
                 override fun onRoutesReady(routes: List<NavigationRoute>, routerOrigin: String) {
                     if (isFinishing) return
                     temRota = true
+                    vaiMergulhar = true
                     navegacao.setNavigationRoutes(routes)
-                    camera.requestNavigationCameraToFollowing()
+                    mostrarOpcoes()
                 }
             }
         )
     }
 
     // ---------- tela ----------
-    private val corFundo get() = if (escuro) Color.parseColor("#0F1B2D") else Color.WHITE
+    private val corFundo get() = if (escuro) Color.parseColor("#F20F1B2D") else Color.parseColor("#F7FFFFFF")
     private val corTexto get() = if (escuro) Color.WHITE else Color.parseColor("#0F172A")
     private val corApoio get() = if (escuro) Color.parseColor("#A9B8CC") else Color.parseColor("#475569")
 
@@ -357,7 +484,11 @@ class NavegacaoActivity : AppCompatActivity() {
         raiz.addView(mapa, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
         topo = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        manobra = MapboxManeuverView(this).apply { visibility = View.GONE }
+        manobra = MapboxManeuverView(this).apply {
+            visibility = View.GONE
+            updateManeuverViewOptions(ManeuverViewOptions.Builder().maneuverBackgroundColor(R.color.nav_manobra)
+                .subManeuverBackgroundColor(R.color.nav_manobra_seguinte).upcomingManeuverBackgroundColor(R.color.nav_manobra_seguinte).build())
+        }
         aviso = TextView(this).apply {
             text = "Procurando o GPS…"
             textSize = 17f
@@ -374,15 +505,16 @@ class NavegacaoActivity : AppCompatActivity() {
         lateral = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.END }
         btVoz = botao("Voz ligada", corFundo, corTexto) { alternarVoz() }
         val btRota = botao("Ver rota", corFundo, corTexto) { camera.requestNavigationCameraToOverview() }
-        btTrocar = botao("Personalizar", corFundo, corTexto) { personalizar() }
-        listOf(btVoz, btTrocar, btRota).forEach { b ->
+        val btPersonalizar = botao("Personalizar", corFundo, corTexto) { personalizar() }
+        listOf(btVoz, btPersonalizar, btRota).forEach { b ->
             b.elevation = dp(4).toFloat()
             lateral.addView(b, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
         }
-        raiz.addView(lateral, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL).apply { marginEnd = dp(12) })
+        lateral.visibility = View.GONE
+        raiz.addView(lateral, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.END or Gravity.BOTTOM).apply { marginEnd = dp(12) })
 
-        velocidade = MapboxSpeedInfoView(this)
-        raiz.addView(velocidade, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.START or Gravity.CENTER_VERTICAL).apply { marginStart = dp(12) })
+        velocimetro = VelocimetroView(this)
+        raiz.addView(velocimetro, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.START or Gravity.BOTTOM).apply { marginStart = dp(10) })
 
         painel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -411,6 +543,13 @@ class NavegacaoActivity : AppCompatActivity() {
         textos.addView(tempo)
         textos.addView(detalhe)
         linha.addView(textos, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(12) })
+        btOpcoes = botao("⋮", if (escuro) Color.parseColor("#24344C") else Color.parseColor("#E2E8F0"), corTexto) { alternarOpcoes() }.apply {
+            textSize = 22f
+            minWidth = dp(48)
+            setPadding(0, 0, 0, 0)
+            contentDescription = "Opções da navegação"
+        }
+        linha.addView(btOpcoes, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(10) })
         linha.addView(botao("Sair", Color.parseColor("#B91C1C"), Color.WHITE) { encerrar("saiu") })
         painel.addView(linha)
         btCheckin = botao("Fazer check-in", Color.parseColor("#0F7A55"), Color.WHITE) { encerrar("checkin") }.apply { visibility = View.GONE }
@@ -434,9 +573,12 @@ class NavegacaoActivity : AppCompatActivity() {
         val baixo = painel.height.toDouble()
         val deitado = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val cima = if (deitado) dp(70).toDouble() else dp(190).toDouble()
-        visao.followingPadding = EdgeInsets(cima, dp(40).toDouble(), baixo + dp(50), dp(40).toDouble())
+        // o veículo fica no terço de baixo da tela: sobra rua e horizonte pela frente
+        visao.followingPadding = EdgeInsets(cima, dp(40).toDouble(), baixo + dp(if (deitado) 30 else 88), dp(40).toDouble())
         visao.overviewPadding = EdgeInsets(cima, dp(50).toDouble(), baixo + dp(40), dp(50).toDouble())
         visao.evaluate()
+        (velocimetro.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = baixo.toInt() + dp(32); velocimetro.layoutParams = it }
+        (lateral.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = baixo.toInt() + dp(4); lateral.layoutParams = it }
         mapa.logo.updateSettings { marginBottom = (baixo + dp(8)).toFloat() }
         mapa.attribution.updateSettings { marginBottom = (baixo + dp(8)).toFloat() }
     }
@@ -448,28 +590,42 @@ class NavegacaoActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         osId = intent.getStringExtra("id") ?: ""
         nomeDestino = intent.getStringExtra("nome") ?: ""
-        escuro = intent.getBooleanExtra("escuro", true)
         destino = Point.fromLngLat(intent.getDoubleExtra("lng", 0.0), intent.getDoubleExtra("lat", 0.0))
+        luzAtual = luzEscolhida(destino.latitude(), destino.longitude())
+        escuro = intent.getBooleanExtra("escuro", true) || luzAtual == "night" || luzAtual == "dusk"   // à noite, nada de painel branco no rosto
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= 28) window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
         setContentView(montarTela())
+        telaCheia()
 
         visao = MapboxNavigationViewportDataSource(mapa.mapboxMap)
-        visao.options.followingFrameOptions.defaultPitch = 60.0
-        visao.options.followingFrameOptions.pitchNearManeuvers.enabled = false   // sem isto o mapa deita (2D) perto das curvas
+        visao.options.followingFrameOptions.apply {
+            defaultPitch = 70.0
+            pitchNearManeuvers.enabled = false              // sem isto o mapa deita (2D) perto das curvas
+            maximizeViewableGeometryWhenPitchZero = false   // na visão de cima o veículo continua embaixo
+            bearingSmoothing.maxBearingAngleDiff = 20.0     // a câmera acompanha a frente do veículo
+        }
+        moverCamera(true)
         camera = NavigationCamera(mapa.mapboxMap, mapa.camera, visao)
         mapa.camera.addCameraAnimationsLifecycleListener(NavigationBasicGesturesHandler(camera))
         camera.registerNavigationCameraStateChangeObserver { e ->
-            val seguindo = e == NavigationCameraState.FOLLOWING || e == NavigationCameraState.TRANSITION_TO_FOLLOWING
+            seguindo = e == NavigationCameraState.FOLLOWING || e == NavigationCameraState.TRANSITION_TO_FOLLOWING
             btCentro.visibility = if (seguindo || !temRota || chegou) View.GONE else View.VISIBLE
+            mapa.removeCallbacks(voltarParaRua)
+            if (!seguindo) mapa.postDelayed(voltarParaRua, 12000L)
         }
 
         manobraApi = MapboxManeuverApi(MapboxDistanceFormatter(distancia))
         voz = VozNavegacao(this)
         linhaApi = MapboxRouteLineApi(MapboxRouteLineApiOptions.Builder().vanishingRouteLineEnabled(true).build())
         // no Mapbox Standard a rota entra no "slot" do meio: por cima das ruas e por baixo dos prédios e nomes
-        linhaView = MapboxRouteLineView(MapboxRouteLineViewOptions.Builder(this).slotName("middle").build())
-        setaView = MapboxRouteArrowView(RouteArrowOptions.Builder(this).withSlotName("top").build())
+        // e com um brilho em volta; o que fica atrás do veículo ou de um prédio aparece só de leve
+        linhaView = MapboxRouteLineView(MapboxRouteLineViewOptions.Builder(this).slotName("middle").lineDepthOcclusionFactor(0.85)
+            .routeLineBlurEnabled(true).routeLineBlurWidth(16.0).routeLineBlurOpacity(0.5).build())
+        setaView = MapboxRouteArrowView(RouteArrowOptions.Builder(this).withSlotName("middle").build())
 
         mapa.scalebar.enabled = false
         mapa.compass.enabled = false
@@ -477,28 +633,38 @@ class NavegacaoActivity : AppCompatActivity() {
             setLocationProvider(posicao)
             puckBearingEnabled = true
             enabled = true
+            addOnIndicatorPositionChangedListener(aoAndar)
         }
         aplicarIcone()
+        // o modelo 3D não abriu neste celular: volta para o ícone plano (nunca fica sem ícone)
+        mapa.mapboxMap.subscribeMapLoadingError { e ->
+            if (!sem3d && e.message.contains(".glb", true)) { Log.w(TAG, "modelo 3D: ${e.message}"); sem3d = true; aplicarIcone() }
+        }
+        mapa.gestures.addOnMapClickListener { mostrarOpcoes(); false }
         mapa.mapboxMap.setCamera(CameraOptions.Builder().center(destino).zoom(14.0).pitch(45.0).build())
         mapa.mapboxMap.loadStyle(Style.STANDARD) { estilo ->
             aplicarLuz()
-            estilo.setStyleImportConfigProperty("basemap", "show3dObjects", Value.valueOf(true))
+            aplicarLugares()
             linhaView.initializeLayers(estilo)
             linhaApi.getRouteDrawData { v -> linhaView.renderRouteDrawData(estilo, v) }
         }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() = encerrar("saiu")
         })
+        mapa.postDelayed(flutuar, 3000L)
         if (!token.startsWith("pk.")) falhar("token", null)
         else mapa.postDelayed({ if (!temRota && !isFinishing) falhar("tempo", null) }, 45000L)
     }
 
-    /** luz do mapa 3D pela hora do celular */
-    private fun luzDoDia(): String = when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
-        5 -> "dawn"
-        in 6..16 -> "day"
-        17 -> "dusk"
-        else -> "night"
+    /** luz do mapa: a escolhida em Personalizar ou a do sol, no lugar em que o técnico está */
+    private fun luzEscolhida(lat: Double, lng: Double) = ajuste("luz", "auto").let { if (it == "auto") LuzDoSol.luz(lat, lng, System.currentTimeMillis()) else it }
+
+    private fun acompanharSol(lat: Double, lng: Double) {
+        val agora = System.currentTimeMillis()
+        if (agora - olhouLuz < 120000L) return
+        olhouLuz = agora
+        val nova = luzEscolhida(lat, lng)
+        if (nova != luzAtual) { luzAtual = nova; aplicarLuz(); aplicarIcone() }
     }
 
     private fun alternarVoz() {
@@ -512,38 +678,81 @@ class NavegacaoActivity : AppCompatActivity() {
     private fun ajuste(k: String, padrao: String) = ajustes.getString(k, padrao) ?: padrao
     private fun guardar(k: String, v: String) { ajustes.edit().putString(k, v).apply() }
 
+    /** o ícone em 3D mantém o tamanho na tela em qualquer zoom (metros por unidade do modelo, zoom a zoom) */
+    private fun escalaDoModelo(pontosPorUnidade: Double): String {
+        val e = { z: Double -> String.format(Locale.US, "[\"literal\",[%1$.8f,%1$.8f,%1$.8f]]", pontosPorUnidade * metrosPorPonto(z)) }
+        return "[\"interpolate\",[\"exponential\",0.5],[\"zoom\"],10,${e(10.0)},20,${e(20.0)}]"
+    }
+
     private fun aplicarIcone() {
-        val cor = ajuste("cor", "azul")
+        val icone = ajuste("icone", "ubetec").takeIf { it in IconeNavegacao.ICONES } ?: "ubetec"
+        val cor = ajuste("cor", "azul").takeIf { it in IconeNavegacao.CORES } ?: "azul"
+        alturaDoIcone = 0.0
         mapa.location.updateSettings {
-            locationPuck = LocationPuck2D(bearingImage = ImageHolder.from(IconeNavegacao.desenhar(ajuste("icone", "ubetec"), cor, dp(58))))
-            pulsingEnabled = ajuste("pulso", "sim") == "sim"
-            pulsingColor = IconeNavegacao.cor(cor)
+            if (sem3d) {
+                locationPuck = LocationPuck2D(bearingImage = ImageHolder.from(IconeNavegacao.desenhar(icone, cor, dp(58))))
+                pulsingEnabled = true
+                pulsingColor = IconeNavegacao.cor(cor)
+            } else {
+                pulsingEnabled = false
+                locationPuck = LocationPuck3D(
+                    modelUri = "asset://navegacao/${icone}_$cor.glb",
+                    modelScaleExpression = escalaDoModelo(IconeNavegacao.PONTOS_POR_UNIDADE[icone] ?: 19.0),
+                    modelRotation = listOf(0f, 0f, 0f),   // os modelos já nascem virados para a frente
+                    modelScaleMode = ModelScaleMode.MAP,
+                    modelEmissiveStrength = when (luzAtual) { "day" -> 0.25f; "dawn" -> 0.45f; "dusk" -> 0.55f; else -> 0.8f }
+                )
+            }
         }
     }
 
-    private fun aplicarLuz() {
-        val luz = ajuste("luz", "auto").let { if (it == "auto") luzDoDia() else it }
-        mapa.mapboxMap.style?.setStyleImportConfigProperty("basemap", "lightPreset", Value.valueOf(luz))
+    private fun aplicarLuz() { mapa.mapboxMap.style?.setStyleImportConfigProperty("basemap", "lightPreset", Value.valueOf(luzAtual)) }
+
+    /** comércios e pontos de ônibus: escondidos por padrão, para sobrar a rua; prédios em 3D: à vista por padrão */
+    private fun aplicarLugares() {
+        val mostrar = Value.valueOf(ajuste("lugares", "nao") == "sim")
+        mapa.mapboxMap.style?.apply {
+            setStyleImportConfigProperty("basemap", "showPointOfInterestLabels", mostrar)
+            setStyleImportConfigProperty("basemap", "showTransitLabels", mostrar)
+            setStyleImportConfigProperty("basemap", "show3dObjects", Value.valueOf(ajuste("predios", "sim") == "sim"))
+        }
     }
 
-    private fun escolher(titulo: String, chave: String, padrao: String, opcoes: Map<String, String>, depois: () -> Unit) {
+    private val VISOES = linkedMapOf("imersiva" to "Imersiva, perto da rua", "alta" to "Do alto, inclinada", "cima" to "De cima, sem inclinar")
+    private val LUZES = linkedMapOf("auto" to "Automática, pelo sol", "day" to "Dia", "dawn" to "Amanhecer", "dusk" to "Entardecer", "night" to "Noite")
+    private val LUGARES = linkedMapOf("nao" to "Esconder", "sim" to "Mostrar")
+    private val PREDIOS = linkedMapOf("sim" to "Mostrar", "nao" to "Esconder, mapa mais leve")
+    private val MOVIMENTOS = linkedMapOf("sim" to "Flutuando", "nao" to "Parado")
+
+    private fun escolher(titulo: String, chave: String, padrao: String, opcoes: Map<String, String>, figura: ((String) -> Bitmap)? = null, depois: () -> Unit) {
         val ks = opcoes.keys.toList()
+        val lista = object : ArrayAdapter<String>(this, android.R.layout.select_dialog_singlechoice, opcoes.values.toList()) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val v = super.getView(position, convertView, parent)
+                if (figura != null && v is TextView) v.setCompoundDrawablesRelativeWithIntrinsicBounds(v.compoundDrawablesRelative[0], null, BitmapDrawable(resources, figura(ks[position])), null)
+                return v
+            }
+        }
         AlertDialog.Builder(this).setTitle(titulo)
-            .setSingleChoiceItems(opcoes.values.toTypedArray(), ks.indexOf(ajuste(chave, padrao))) { d, i -> guardar(chave, ks[i]); depois(); d.dismiss() }
+            .setSingleChoiceItems(lista, ks.indexOf(ajuste(chave, padrao))) { d, i -> guardar(chave, ks[i]); depois(); d.dismiss() }
             .setNegativeButton("Voltar") { _, _ -> personalizar() }.show()
     }
 
     private fun personalizar() {
+        val icone = ajuste("icone", "ubetec")
+        val cor = ajuste("cor", "azul")
+        val itens = arrayListOf<Pair<String, () -> Unit>>(
+            "Meu ícone: ${IconeNavegacao.ICONES[icone]}" to { escolher("Meu ícone", "icone", "ubetec", IconeNavegacao.ICONES, { IconeNavegacao.desenhar(it, cor, dp(40)) }) { aplicarIcone() } },
+            "Cor: ${IconeNavegacao.NOMES_CORES[cor]}" to { escolher("Cor do ícone", "cor", "azul", IconeNavegacao.NOMES_CORES, { IconeNavegacao.desenhar(icone, it, dp(40)) }) { aplicarIcone() } },
+            "Câmera: ${VISOES[ajuste("visao", "imersiva")]}" to { escolher("Câmera", "visao", "imersiva", VISOES) { moverCamera(true); camera.requestNavigationCameraToFollowing() } },
+            "Luz do mapa: ${LUZES[ajuste("luz", "auto")]}" to { escolher("Luz do mapa", "luz", "auto", LUZES) { luzAtual = luzEscolhida(destino.latitude(), destino.longitude()); olhouLuz = 0L; aplicarLuz(); aplicarIcone() } },
+            "Comércios no mapa: ${LUGARES[ajuste("lugares", "nao")]}" to { escolher("Comércios e pontos de ônibus no mapa", "lugares", "nao", LUGARES) { aplicarLugares() } },
+            "Prédios em 3D: ${PREDIOS[ajuste("predios", "sim")]}" to { escolher("Prédios em 3D", "predios", "sim", PREDIOS) { aplicarLugares() } },
+            "Trocar a voz" to { trocarVoz() })
+        if (icone == "ubetec") itens.add(2, "Movimento do símbolo: ${MOVIMENTOS[ajuste("movimento", "sim")]}" to { escolher("Movimento do símbolo", "movimento", "sim", MOVIMENTOS) { } })
         AlertDialog.Builder(this).setTitle("Personalizar a navegação")
-            .setItems(arrayOf("Meu ícone", "Cor do ícone", "Movimento do ícone", "Luz do mapa", "Trocar a voz")) { _, i ->
-                when (i) {
-                    0 -> escolher("Meu ícone", "icone", "ubetec", IconeNavegacao.ICONES) { aplicarIcone() }
-                    1 -> escolher("Cor do ícone", "cor", "azul", IconeNavegacao.NOMES_CORES) { aplicarIcone() }
-                    2 -> escolher("Movimento do ícone", "pulso", "sim", linkedMapOf("sim" to "Com ondas em volta", "nao" to "Sem ondas")) { aplicarIcone() }
-                    3 -> escolher("Luz do mapa", "luz", "auto", linkedMapOf("auto" to "Automática, pelo horário", "day" to "Dia", "dusk" to "Entardecer", "night" to "Noite")) { aplicarLuz() }
-                    else -> trocarVoz()
-                }
-            }.setNegativeButton("Fechar", null).show()
+            .setItems(itens.map { it.first }.toTypedArray()) { _, i -> itens[i].second() }
+            .setNegativeButton("Fechar", null).show()
     }
 
     private fun trocarVoz() {
@@ -585,6 +794,9 @@ class NavegacaoActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        listOf(flutuar, voltarParaRua).forEach { mapa.removeCallbacks(it) }
+        lateral.removeCallbacks(esconderOpcoes)
+        mapa.location.removeOnIndicatorPositionChangedListener(aoAndar)
         super.onDestroy()
         manobraApi.cancel()
         linhaApi.cancel()

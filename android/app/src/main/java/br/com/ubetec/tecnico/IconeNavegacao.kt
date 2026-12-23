@@ -9,9 +9,12 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 
-/** v1.12: ícone do técnico na navegação 3D (desenhos próprios, apontando para cima = sentido da rota). */
+/** v1.12: ícone do técnico na navegação (desenhos próprios, apontando para cima = sentido da rota). Versão plana: aparece na
+ *  lista de Personalizar e no mapa quando o modelo 3D não abre. Os nomes dos ícones e das cores são os dos arquivos .glb. */
 object IconeNavegacao {
     val ICONES = linkedMapOf("ubetec" to "Símbolo UBETEC", "seta" to "Seta", "carro" to "Carro", "furgao" to "Furgão", "moto" to "Moto")
+    /** tamanho na tela dos modelos 3D (assets/navegacao): pontos (dp) por unidade do modelo */
+    val PONTOS_POR_UNIDADE = mapOf("ubetec" to 19.0, "seta" to 14.0, "carro" to 27.0, "furgao" to 27.0, "moto" to 34.0)
     val CORES = linkedMapOf("azul" to "#1D4ED8", "verde" to "#0F7A55", "laranja" to "#EA580C", "vermelho" to "#B91C1C", "preto" to "#111827")
     val NOMES_CORES = linkedMapOf("azul" to "Azul UBETEC", "verde" to "Verde", "laranja" to "Laranja", "vermelho" to "Vermelho", "preto" to "Preto")
 
