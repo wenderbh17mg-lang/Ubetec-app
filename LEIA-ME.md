@@ -18,7 +18,16 @@ microfone e câmera (como o antigo "UBETEC Técnico").
 - **Ícone em 3D**: símbolo da UBETEC (padrão), seta, carro, furgão e moto, em 5 cores (`assets/navegacao/*.glb`). São
   desenhos próprios, gerados por `python3 ferramentas/modelos3d.py`. Se o modelo não abrir, aparece o ícone plano.
   No destino fica um pino 3D em pé (`destino.glb`), que dá para ver de longe.
-- **Personalizar** (guardado por usuário no celular): ícone, cor, câmera, luz, comércios, prédios em 3D e voz.
+- **Alertas na via**: placas em pé na beira da rua e, na hora certa, cartão acima do velocímetro e voz ("Radar a 300
+  metros. Limite de 60."). Semáforos e pedágios já vêm na rota da Mapbox; radares fixos (OpenStreetMap e ANTT), obras e
+  avisos dos técnicos vêm da plataforma v199.93+ (`ServidorDaVia.kt` → `POST /api/app/alertas-rota`, com o endereço e o
+  login que a página manda em `navegar`). Acima do limite perto do radar: cartão vermelho e apito. **Avisar na via** (⋮):
+  o técnico conta o que viu (obra, acidente, buraco…) e os outros recebem; depois de passar, pergunta "Ainda está lá?".
+  O título, a frase, a placa e a distância do aviso vêm da plataforma: dá para mudar sem versão nova. Contas em
+  `AlertasNaRota.kt` (sem nada do Android), desenhos em `PlacasDaVia.kt`, cartão em `CartaoDaVia.kt`.
+  Blitz e radar móvel ficam de fora de propósito (questão legal).
+- **Personalizar** (guardado por usuário no celular): ícone, cor, câmera, luz, radares e obras, semáforos, comércios,
+  prédios em 3D e voz.
 - **Voz natural** (`VozNavegacao.kt`): a melhor voz em português do Android; sem internet, a que está no aparelho.
 - Para compilar: secret `MAPBOX_DOWNLOADS_TOKEN` (escopo DOWNLOADS:READ) no GitHub. O token público (pk.) vem da
   plataforma (`/api/app/mapa`) e não pode ter restrição de URL.

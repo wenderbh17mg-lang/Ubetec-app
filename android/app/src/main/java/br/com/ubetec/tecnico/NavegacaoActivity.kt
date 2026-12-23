@@ -8,6 +8,8 @@ import android.graphics.Color
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -23,6 +25,7 @@ import android.widget.ArrayAdapter
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -33,6 +36,8 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.getcapacitor.JSObject
 import com.mapbox.api.directions.v5.DirectionsCriteria
 import com.mapbox.api.directions.v5.models.Bearing
+import com.mapbox.api.directions.v5.models.Incident
+import com.mapbox.api.directions.v5.models.RouteLeg
 import com.mapbox.api.directions.v5.models.RouteOptions
 import com.mapbox.bindgen.Value
 import com.mapbox.common.MapboxOptions
@@ -40,6 +45,7 @@ import com.mapbox.common.location.Location
 import com.mapbox.geojson.Point
 import com.mapbox.maps.CameraOptions
 import com.mapbox.maps.EdgeInsets
+import com.mapbox.maps.GeoJSONSourceData
 import com.mapbox.maps.ImageHolder
 import com.mapbox.maps.MapView
 import com.mapbox.maps.MapboxExperimental
@@ -117,6 +123,9 @@ import kotlin.math.sin
  * mergulho da rota inteira até a rua no começo. Os botões somem sozinhos; "⋮" ou um toque no mapa traz de volta.
  * Direção: andando vale o GPS; parado ou bem devagar, vale a direção da rota (Rumo). Quem mexeu no mapa volta sozinho para a
  * navegação assim que começa a andar.
+ * Alertas na via: semáforos e pedágios vêm na rota da Mapbox; radares, obras e avisos dos técnicos, da plataforma (ServidorDaVia).
+ * Placas em pé na beira da rua (PlacasDaVia), cartão acima do velocímetro (CartaoDaVia), voz na hora certa (AvisadorDeVia) e
+ * "Avisar na via" para o técnico contar aos outros o que viu.
  * Eventos para a página ("navegacao"): {tipo: "chegou" | "checkin" | "saiu" | "erro", id, motivo?}.
  */
 @OptIn(ExperimentalPreviewMapboxNavigationAPI::class, MapboxExperimental::class)
@@ -127,6 +136,7 @@ class NavegacaoActivity : AppCompatActivity() {
         @JvmStatic var emAndamento: Bundle? = null
         private const val TAG = "UbetecNavegacao"
         private const val PINO = "ubetec-destino"
+        private const val PLACAS = "ubetec-vias"
         private const val JA = """{"duration":0,"delay":0}"""
         /** O.S. que já teve o mergulho do começo (ao voltar para a tela, vai direto para a rua) */
         private var mergulhou = ""
@@ -200,6 +210,27 @@ class NavegacaoActivity : AppCompatActivity() {
     private val deitado get() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     private var recorteEsq = 0   // câmera do celular ou barra na lateral, com ele deitado
     private var recorteDir = 0
+
+    // alertas na via
+    private lateinit var servidor: ServidorDaVia
+    private lateinit var esquerda: LinearLayout
+    private lateinit var cartao: CartaoDaVia
+    private lateinit var pergunta: LinearLayout
+    private lateinit var textoPergunta: TextView
+    private val avisador = AvisadorDeVia()
+    private var rotaDaVia = ""
+    private var codigoDaLinha = ""
+    private var linha: LinhaDaRota? = null
+    private var limites: List<Int> = emptyList()
+    private var daMapbox: List<Alerta> = emptyList()       // semáforos, pedágios e ocorrências que já vêm na rota
+    private var daPlataforma: List<Alerta> = emptyList()   // radares, obras e avisos dos técnicos
+    private var alertas: List<Alerta> = emptyList()
+    private var opcoesDeAviso: List<ServidorDaVia.Opcao> = emptyList()
+    private var naRota = 0.0                               // metros que o técnico já andou na rota
+    private var falhasDaVia = 0
+    private var placasNoMapa = ""
+    private var perguntado: Alerta? = null
+    private var apito: ToneGenerator? = null
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).roundToInt()
 
@@ -275,6 +306,7 @@ class NavegacaoActivity : AppCompatActivity() {
             })
             mostrarTempo(p)
             procurarMaisRapida()
+            olharVia(p)
         }
     }
 
@@ -427,8 +459,182 @@ class NavegacaoActivity : AppCompatActivity() {
         detalhe.text = "$dist · chegada às $hora"
     }
 
+    // ---------- alertas na via ----------
+    /** rota nova: lê os semáforos e pedágios que vêm nela e pede à plataforma os radares, as obras e os avisos dos técnicos */
+    private fun prepararVia(rota: NavigationRoute?) {
+        if (rota != null && rota.id == rotaDaVia) return   // só o trânsito mudou
+        rotaDaVia = rota?.id ?: ""
+        codigoDaLinha = rota?.directionsRoute?.geometry() ?: ""
+        val perna = rota?.directionsRoute?.legs()?.firstOrNull()
+        val l = if (codigoDaLinha.isEmpty()) null else LinhaDaRota.de(codigoDaLinha)
+        linha = l
+        naRota = 0.0
+        falhasDaVia = 0
+        limites = perna?.annotation()?.maxspeed()?.map { it.speed() ?: 0 } ?: emptyList()
+        daMapbox = if (l == null || perna == null) emptyList() else lerRota(perna, l)
+        daPlataforma = l?.encaixar(daPlataforma) ?: emptyList()   // o que já se sabia vale até a resposta chegar
+        juntarAlertas()
+        buscarAlertas()
+    }
+
+    private fun lerRota(perna: RouteLeg, l: LinhaDaRota): List<Alerta> {
+        val lista = ArrayList<Alerta>()
+        fun novo(tipo: String, titulo: String, fala: String, modelo: String, m: Double, segundos: Double, maximo: Double) {
+            val p = l.naBeira(m, 0.0) ?: return
+            lista.add(Alerta("m:$tipo:${m.roundToInt()}", tipo, p[1], p[0], titulo, "", fala, modelo, null, segundos, 400.0, maximo, false, m))
+        }
+        perna.steps()?.forEach { passo ->
+            passo.intersections()?.forEach { i ->
+                val m = i.geometryIndex()?.let { l.ate(it) }
+                if (m != null && i.trafficSignal() == true) novo("semaforo", "Semáforo", "", "semaforo", m, 0.0, 400.0)
+                if (m != null && i.tollCollection() != null) novo("pedagio", "Pedágio", "Pedágio {d}.", "pedagio", m, 35.0, 1000.0)
+            }
+        }
+        perna.incidents()?.forEach { i ->
+            val m = i.geometryIndexStart()?.let { l.ate(it) } ?: return@forEach
+            when (i.type()) {
+                Incident.INCIDENT_CONSTRUCTION -> novo("obra", "Obra na pista", "Obra na pista {d}.", "obra", m, 25.0, 1500.0)
+                Incident.INCIDENT_ACCIDENT -> novo("acidente", "Acidente", "Acidente {d}.", "acidente", m, 25.0, 1500.0)
+                Incident.INCIDENT_ROAD_CLOSURE -> novo("via_fechada", "Via fechada", "Via fechada {d}.", "via_fechada", m, 25.0, 1500.0)
+                Incident.INCIDENT_LANE_RESTRICTION, Incident.INCIDENT_DISABLED_VEHICLE, Incident.INCIDENT_ROAD_HAZARD ->
+                    novo("perigo", "Perigo na pista", "Perigo na pista {d}.", "alerta", m, 25.0, 1500.0)
+            }
+        }
+        // cruzamento de avenida tem um sinal por pista: fica um só
+        val sai = ArrayList<Alerta>()
+        lista.sortedBy { it.m }.forEach { a -> if (sai.none { it.tipo == a.tipo && a.m - it.m < 35 }) sai.add(a) }
+        return sai
+    }
+
+    private fun buscarAlertas() {
+        if (codigoDaLinha.isEmpty() || chegou || !servidor.ligado || ajuste("via", "voz") == "nao") return
+        val rota = rotaDaVia
+        servidor.alertas(codigoDaLinha, limites) { lista, opcoes ->
+            if (opcoes.isNotEmpty()) opcoesDeAviso = opcoes
+            if (rota != rotaDaVia) return@alertas
+            if (lista != null) { falhasDaVia = 0; daPlataforma = lista; juntarAlertas() }
+            else if (servidor.ligado && ++falhasDaVia < 5) mapa.postDelayed({ if (rota == rotaDaVia) buscarAlertas() }, 20000L)
+        }
+    }
+
+    /** de 5 em 5 minutos: avisos novos dos outros técnicos */
+    private val renovarVia = object : Runnable {
+        override fun run() { buscarAlertas(); mapa.postDelayed(this, 300000L) }
+    }
+
+    private fun juntarAlertas() {
+        alertas = (daMapbox + daPlataforma).sortedBy { it.m }
+        mostrarPlacas()
+    }
+
+    /** a cada passo da rota: o que mostrar, falar e perguntar */
+    private fun olharVia(p: RouteProgress) {
+        val l = linha ?: return
+        val aqui = ultima?.enhancedLocation ?: return
+        if (p.navigationRoute.id != rotaDaVia) return
+        naRota = l.ate(p.currentRouteGeometryIndex, doubleArrayOf(aqui.longitude, aqui.latitude))
+        mostrarPlacas()
+        val modo = ajuste("via", "voz")
+        if (modo == "nao" || p.currentState == RouteProgressState.OFF_ROUTE) { cartao.esconder(); return }
+        val passo = avisador.passo(alertas, naRota, kmh, SystemClock.elapsedRealtime())
+        val a = passo.mostrar
+        if (a == null) cartao.esconder() else cartao.mostrar(a, passo.metros, passo.acima)
+        if (modo == "voz") {
+            passo.falar?.let { voz.falar(it) }
+            if (passo.apitar && !mudo) apitar()
+        }
+        passo.perguntar?.let { if (servidor.ligado) perguntar(it) }
+    }
+
+    /** passou do limite perto do radar */
+    private fun apitar() {
+        try { (apito ?: ToneGenerator(AudioManager.STREAM_MUSIC, 85).also { apito = it }).startTone(ToneGenerator.TONE_PROP_BEEP2, 350) }
+        catch (e: RuntimeException) { Log.w(TAG, "apito: ${e.message}") }
+    }
+
+    /** camada das placas: em pé, sempre viradas para o motorista, com luz própria à noite */
+    private fun colocarPlacas(estilo: Style) {
+        val t = { v: Double -> "[\"*\",$v,[\"get\",\"tam\"]]" }
+        val camada = """{"id":"$PLACAS","type":"symbol","slot":"top","source":"$PLACAS","minzoom":10,"layout":{"icon-image":["get","placa"],"icon-anchor":"bottom","icon-allow-overlap":true,"icon-ignore-placement":true,"symbol-z-order":"viewport-y","icon-size":["interpolate",["linear"],["zoom"],10,${t(0.45)},15,${t(0.75)},17,${t(1.0)}]},"paint":{"icon-emissive-strength":1}}"""
+        Value.fromJson("""{"type":"geojson","data":{"type":"FeatureCollection","features":[]}}""").value?.let { estilo.addStyleSource(PLACAS, it) }
+        Value.fromJson(camada).value?.let { v -> estilo.addStyleLayer(v, null).error?.let { Log.w(TAG, "placas: $it") } }
+        placasNoMapa = ""
+        mostrarPlacas()
+    }
+
+    /** só as próximas placas, para o horizonte não encher; em "Ver rota", todas menos os semáforos */
+    private fun mostrarPlacas() {
+        val estilo = mapa.mapboxMap.style ?: return
+        val l = linha
+        val via = ajuste("via", "voz") != "nao"
+        val sinais = ajuste("sinais", "sim") == "sim"
+        val quais = if (l == null || chegou) emptyList() else alertas.filter { a ->
+            val falta = a.m - naRota
+            if (a.tipo == "semaforo") sinais && seguindo && falta > 4 && falta < 700 else via && falta > 4 && (!seguindo || falta < 2500)
+        }
+        val marca = quais.joinToString("|") { it.id + it.modelo }
+        if (marca == placasNoMapa || !estilo.styleSourceExists(PLACAS)) return
+        placasNoMapa = marca
+        quais.map { it.modelo }.distinct().forEach { m -> if (!estilo.hasStyleImage("via-$m")) estilo.addImage("via-$m", PlacasDaVia.desenhar(m, dp(50), true)) }
+        val pontos = quais.mapNotNull { a ->
+            l?.naBeira(a.m, 5.0)?.let { p -> """{"type":"Feature","properties":{"placa":"via-${a.modelo}","tam":${if (a.tipo == "semaforo") 0.8 else 1.0}},"geometry":{"type":"Point","coordinates":[${p[0]},${p[1]}]}}""" }
+        }.joinToString(",")
+        estilo.setStyleGeoJSONSourceData(PLACAS, "", GeoJSONSourceData.valueOf("""{"type":"FeatureCollection","features":[$pontos]}"""))
+    }
+
+    private val esconderPergunta = Runnable { perguntado = null; pergunta.visibility = View.GONE }
+
+    /** passou por um aviso de outro técnico: a resposta mantém o mapa em dia para todos */
+    private fun perguntar(a: Alerta) {
+        perguntado = a
+        textoPergunta.text = a.titulo
+        pergunta.visibility = View.VISIBLE
+        pergunta.removeCallbacks(esconderPergunta)
+        pergunta.postDelayed(esconderPergunta, 12000L)
+    }
+
+    private fun responder(ainda: Boolean) {
+        perguntado?.let { servidor.aindaEstaLa(it, ainda) }
+        pergunta.removeCallbacks(esconderPergunta)
+        esconderPergunta.run()
+    }
+
+    /** o técnico conta o que viu, no lugar em que está agora; os outros recebem na rota deles, sem saber quem avisou */
+    private fun avisarNaVia() {
+        val l = ultima?.enhancedLocation
+        if (l == null) { recado("Espere o GPS achar você."); return }
+        val rumo = rumoDaRota ?: l.bearing
+        val opcoes = opcoesDeAviso.ifEmpty {
+            listOf("obra" to "Obra na pista", "acidente" to "Acidente", "buraco" to "Buraco na pista", "via_fechada" to "Via fechada", "alagamento" to "Alagamento", "perigo" to "Perigo na pista")
+                .map { ServidorDaVia.Opcao(it.first, it.second) }
+        }
+        val lista = object : ArrayAdapter<String>(this, android.R.layout.select_dialog_item, opcoes.map { it.titulo }) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val v = super.getView(position, convertView, parent)
+                if (v is TextView) {
+                    v.setCompoundDrawablesRelativeWithIntrinsicBounds(BitmapDrawable(resources, PlacasDaVia.desenhar(opcoes[position].tipo, dp(44), false)), null, null, null)
+                    v.compoundDrawablePadding = dp(16)
+                    v.minHeight = dp(64)
+                }
+                return v
+            }
+        }
+        AlertDialog.Builder(this).setTitle("O que você viu na via?")
+            .setAdapter(lista) { _, i ->
+                servidor.avisar(opcoes[i].tipo, l.latitude, l.longitude, rumo) { certo, frase -> recado(frase); if (certo) buscarAlertas() }
+            }
+            .setNegativeButton("Voltar", null).show()
+    }
+
+    /** resposta curta na tela e na voz: quem dirige não precisa ler */
+    private fun recado(frase: String) {
+        Toast.makeText(this, frase, Toast.LENGTH_LONG).show()
+        voz.falar(frase)
+    }
+
     // ---------- rota ----------
     private val aoMudarRota = RoutesObserver { r ->
+        prepararVia(r.navigationRoutes.firstOrNull())
         if (r.navigationRoutes.isNotEmpty()) {
             linhaApi.setNavigationRoutes(r.navigationRoutes) { v -> mapa.mapboxMap.style?.let { linhaView.renderRouteDrawData(it, v) } }
             visao.onRouteChanged(r.navigationRoutes.first())
@@ -453,6 +659,9 @@ class NavegacaoActivity : AppCompatActivity() {
             manobra.visibility = View.GONE
             rua.visibility = View.GONE
             btRapida.visibility = View.GONE
+            cartao.esconder()
+            esconderPergunta.run()
+            mostrarPlacas()
             tempo.text = "Você chegou"
             detalhe.text = nomeDestino
             btCheckin.visibility = View.VISIBLE
@@ -577,7 +786,8 @@ class NavegacaoActivity : AppCompatActivity() {
         btVoz = botao("Voz ligada", corFundo, corTexto) { alternarVoz() }
         val btRota = botao("Ver rota", corFundo, corTexto) { camera.requestNavigationCameraToOverview() }
         val btPersonalizar = botao("Personalizar", corFundo, corTexto) { personalizar() }
-        listOf(btVoz, btPersonalizar, btRota).forEach { b ->
+        val btAvisar = botao("Avisar na via", corFundo, corTexto) { avisarNaVia() }.apply { visibility = if (servidor.ligado) View.VISIBLE else View.GONE }
+        listOf(btAvisar, btVoz, btPersonalizar, btRota).forEach { b ->
             b.elevation = dp(4).toFloat()
             lateral.addView(b, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
         }
@@ -585,7 +795,11 @@ class NavegacaoActivity : AppCompatActivity() {
         raiz.addView(lateral, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.END or Gravity.BOTTOM).apply { marginEnd = dp(12) })
 
         velocimetro = VelocimetroView(this)
-        raiz.addView(velocimetro, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.START or Gravity.BOTTOM).apply { marginStart = dp(10) })
+        cartao = CartaoDaVia(this)
+        esquerda = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; clipChildren = false; clipToPadding = false }
+        esquerda.addView(cartao, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { bottomMargin = dp(6) })
+        esquerda.addView(velocimetro, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        raiz.addView(esquerda, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.START or Gravity.BOTTOM).apply { marginStart = dp(10) })
 
         painel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -598,6 +812,18 @@ class NavegacaoActivity : AppCompatActivity() {
             maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; gravity = Gravity.CENTER; visibility = View.GONE
             setPadding(0, 0, 0, dp(8))
         }
+        textoPergunta = TextView(this).apply { textSize = 14f; setTextColor(corApoio); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+        val aindaLa = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            addView(textoPergunta)
+            addView(TextView(context).apply { text = "Ainda está lá?"; textSize = 18f; setTextColor(corTexto); typeface = android.graphics.Typeface.DEFAULT_BOLD })
+        }
+        pergunta = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE; setPadding(0, 0, 0, dp(12)) }
+        pergunta.addView(aindaLa, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(10) })
+        pergunta.addView(botao("Sim", Color.parseColor("#0F7A55"), Color.WHITE) { responder(true) }, LinearLayout.LayoutParams(dp(68), WRAP_CONTENT).apply { marginEnd = dp(8) })
+        pergunta.addView(botao("Não", if (escuro) Color.parseColor("#24344C") else Color.parseColor("#E2E8F0"), corTexto) { responder(false) }, LinearLayout.LayoutParams(dp(68), WRAP_CONTENT))
+        painel.addView(pergunta, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         painel.addView(rua, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         btRapida = botao("", Color.parseColor("#0F7A55"), Color.WHITE) { usarMaisRapida() }.apply { visibility = View.GONE }
         painel.addView(btRapida, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
@@ -662,7 +888,7 @@ class NavegacaoActivity : AppCompatActivity() {
         visao.followingPadding = margens(if (deitado) dp(60) else dp(190), coluna + dp(40), baixo + dp(if (deitado) 64 else 88), dp(40))
         visao.overviewPadding = margens(if (deitado) dp(40) else dp(190), coluna + dp(50), baixo + dp(if (deitado) 50 else 40), dp(50))
         visao.evaluate()
-        (velocimetro.layoutParams as FrameLayout.LayoutParams).let { it.marginStart = coluna + dp(10); it.bottomMargin = baixo + dp(32); velocimetro.layoutParams = it }
+        (esquerda.layoutParams as FrameLayout.LayoutParams).let { it.marginStart = coluna + dp(10); it.bottomMargin = baixo + dp(32); esquerda.layoutParams = it }
         (lateral.layoutParams as FrameLayout.LayoutParams).let { it.marginEnd = recorteDir + dp(12); it.bottomMargin = baixo + dp(4); lateral.layoutParams = it }
         mapa.logo.updateSettings { marginLeft = (coluna + dp(4)).toFloat(); marginBottom = (baixo + dp(8)).toFloat() }
         mapa.attribution.updateSettings { marginLeft = (coluna + dp(92)).toFloat(); marginBottom = (baixo + dp(8)).toFloat() }
@@ -685,6 +911,7 @@ class NavegacaoActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= 28) window.attributes = window.attributes.apply {
             layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
+        servidor = ServidorDaVia(intent.getStringExtra("api") ?: "", intent.getStringExtra("chave") ?: "")
         setContentView(montarTela())
         telaCheia()
 
@@ -703,6 +930,7 @@ class NavegacaoActivity : AppCompatActivity() {
             btCentro.visibility = if (seguindo || !temRota || chegou) View.GONE else View.VISIBLE
             mapa.removeCallbacks(voltarParaRua)
             if (!seguindo) mapa.postDelayed(voltarParaRua, 6000L)
+            mostrarPlacas()
         }
 
         manobraApi = MapboxManeuverApi(MapboxDistanceFormatter(distancia))
@@ -737,11 +965,13 @@ class NavegacaoActivity : AppCompatActivity() {
             aplicarLugares()
             colocarPino(estilo)
             linhaView.initializeLayers(estilo)
+            colocarPlacas(estilo)
             linhaApi.getRouteDrawData { v -> linhaView.renderRouteDrawData(estilo, v) }
         }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() = encerrar("saiu")
         })
+        mapa.postDelayed(renovarVia, 300000L)
         if (!token.startsWith("pk.")) falhar("token", null)
         else mapa.postDelayed({ if (!temRota && !isFinishing) falhar("tempo", null) }, 45000L)
     }
@@ -824,8 +1054,11 @@ class NavegacaoActivity : AppCompatActivity() {
     private val LUGARES = linkedMapOf("nao" to "Esconder", "sim" to "Mostrar")
     private val PREDIOS = linkedMapOf("sim" to "Mostrar", "nao" to "Esconder, mapa mais leve")
     private val MOVIMENTOS = linkedMapOf("sim" to "Flutuando", "nao" to "Parado")
+    private val VIAS = linkedMapOf("voz" to "Falar e mostrar", "tela" to "Só mostrar", "nao" to "Desligados")
+    private val SINAIS = linkedMapOf("sim" to "Mostrar", "nao" to "Esconder")
+    private val NOTA_VIAS = "Os radares vêm de dados públicos (OpenStreetMap e ANTT) e podem faltar. Siga sempre as placas da via."
 
-    private fun escolher(titulo: String, chave: String, padrao: String, opcoes: Map<String, String>, figura: ((String) -> Bitmap)? = null, depois: () -> Unit) {
+    private fun escolher(titulo: String, chave: String, padrao: String, opcoes: Map<String, String>, figura: ((String) -> Bitmap)? = null, nota: String? = null, depois: () -> Unit) {
         val ks = opcoes.keys.toList()
         val lista = object : ArrayAdapter<String>(this, android.R.layout.select_dialog_singlechoice, opcoes.values.toList()) {
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
@@ -835,8 +1068,16 @@ class NavegacaoActivity : AppCompatActivity() {
             }
         }
         AlertDialog.Builder(this).setTitle(titulo)
+            .apply { if (nota != null) setCustomTitle(comNota(titulo, nota)) }
             .setSingleChoiceItems(lista, ks.indexOf(ajuste(chave, padrao))) { d, i -> guardar(chave, ks[i]); depois(); d.dismiss() }
             .setNegativeButton("Voltar") { _, _ -> personalizar() }.show()
+    }
+
+    private fun comNota(titulo: String, nota: String) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(24), dp(20), dp(24), dp(8))
+        addView(TextView(context).apply { text = titulo; textSize = 20f; typeface = android.graphics.Typeface.DEFAULT_BOLD })
+        addView(TextView(context).apply { text = nota; textSize = 14f; setPadding(0, dp(6), 0, 0) })
     }
 
     private fun personalizar() {
@@ -847,6 +1088,8 @@ class NavegacaoActivity : AppCompatActivity() {
             "Cor: ${IconeNavegacao.NOMES_CORES[cor]}" to { escolher("Cor do ícone", "cor", "azul", IconeNavegacao.NOMES_CORES, { IconeNavegacao.desenhar(icone, it, dp(40)) }) { aplicarIcone() } },
             "Câmera: ${VISOES[ajuste("visao", "imersiva")]}" to { escolher("Câmera", "visao", "imersiva", VISOES) { moverCamera(true); camera.requestNavigationCameraToFollowing() } },
             "Luz do mapa: ${LUZES[ajuste("luz", "auto")]}" to { escolher("Luz do mapa", "luz", "auto", LUZES) { luzAtual = luzEscolhida(destino.latitude(), destino.longitude()); olhouLuz = 0L; aplicarLuz(); aplicarIcone() } },
+            "Radares e obras: ${VIAS[ajuste("via", "voz")]}" to { escolher("Radares e obras", "via", "voz", VIAS, nota = NOTA_VIAS) { buscarAlertas(); mostrarPlacas() } },
+            "Semáforos no mapa: ${SINAIS[ajuste("sinais", "sim")]}" to { escolher("Semáforos no mapa", "sinais", "sim", SINAIS) { mostrarPlacas() } },
             "Comércios no mapa: ${LUGARES[ajuste("lugares", "nao")]}" to { escolher("Comércios e pontos de ônibus no mapa", "lugares", "nao", LUGARES) { aplicarLugares() } },
             "Prédios em 3D: ${PREDIOS[ajuste("predios", "sim")]}" to { escolher("Prédios em 3D", "predios", "sim", PREDIOS) { aplicarLugares() } },
             "Trocar a voz" to { trocarVoz() })
@@ -897,6 +1140,10 @@ class NavegacaoActivity : AppCompatActivity() {
     override fun onDestroy() {
         mapa.removeCallbacks(voltarParaRua)
         lateral.removeCallbacks(esconderOpcoes)
+        mapa.removeCallbacks(renovarVia)
+        pergunta.removeCallbacks(esconderPergunta)
+        servidor.fechar()
+        apito?.release()
         mapa.location.removeOnIndicatorPositionChangedListener(aoAndar)
         mapa.location.removeOnIndicatorBearingChangedListener(aoGirar)
         super.onDestroy()

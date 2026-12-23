@@ -58,7 +58,8 @@ import com.getcapacitor.annotation.PermissionCallback;
  *    alternativas, erro?} com os eventos "vozParcial" ({sessao, texto}) e "vozEstado" ({sessao, estado}); pararOuvir()
  *    (entrega o que ouviu), cancelarOuvir(); falar({texto, idioma, velocidade, tom, volume}) → {ok, erro?} quando
  *    termina; calar(); abrirAjustesApp() abre os ajustes do UBETEC no Android (microfone bloqueado). Ver VozAndroid.
- *  - v1.12: navegar({token, id, lat, lng, nome, endereco, escuro}) abre a navegação 3D da Mapbox (NavegacaoActivity);
+ *  - v1.12: navegar({token, id, lat, lng, nome, endereco, escuro, api, chave}) abre a navegação 3D da Mapbox (NavegacaoActivity);
+ *    api e chave = endereço da plataforma e login de quem dirige, para os alertas na via (radares, obras e avisos);
  *    evento "navegacao" ({tipo: "chegou"|"checkin"|"saiu"|"erro", id, motivo?}).
  */
 @CapacitorPlugin(
@@ -79,7 +80,7 @@ public class UbetecAppPlugin extends Plugin {
         if (p != null) p.notifyListeners(evento, dados, true);
     }
 
-    /** navegar({token, id, lat, lng, nome, endereco, escuro}) abre a NavegacaoActivity; o resto vem no evento "navegacao". */
+    /** navegar({token, id, lat, lng, nome, endereco, escuro, api, chave}) abre a NavegacaoActivity; o resto vem no evento "navegacao". */
     @PluginMethod
     public void navegar(PluginCall call) {
         String token = call.getString("token", "");
@@ -98,6 +99,8 @@ public class UbetecAppPlugin extends Plugin {
         d.putDouble("lat", lat);
         d.putDouble("lng", lng);
         d.putBoolean("escuro", !Boolean.FALSE.equals(call.getBoolean("escuro", true)));
+        d.putString("api", call.getString("api", ""));
+        d.putString("chave", call.getString("chave", ""));
         a.runOnUiThread(() -> {
             BolhaService.ignorarProximaSaida = true;   // é uma tela do próprio app
             NavegacaoActivity.abrir(a, d);
