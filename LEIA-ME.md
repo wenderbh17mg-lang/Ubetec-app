@@ -4,7 +4,7 @@ App único **UBETEC** (`br.com.ubetec.app`): abre a plataforma em **https://ubet
 entram com o login de sempre. Para o técnico, continua com o GPS em segundo plano durante o expediente/deslocamento,
 microfone e câmera (como o antigo "UBETEC Técnico").
 
-## Novidades da versão 1.12
+## Novidades da versão 1.12 (publicada em 23/12/2026)
 
 - **Navegação 3D nativa da Mapbox** no "Mapa UBETEC" (`NavegacaoActivity.kt`, Navigation SDK v3): voz em português,
   faixas, limite de velocidade, trânsito na rota, rota mais rápida quando aparece, novo caminho quando sai dela, e a voz
