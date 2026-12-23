@@ -92,6 +92,7 @@ public class UbetecAppPlugin extends Plugin {
         android.os.Bundle d = new android.os.Bundle();
         d.putString("token", token);
         d.putString("id", call.getString("id", ""));
+        d.putString("usuario", call.getString("usuario", ""));
         d.putString("nome", call.getString("nome", ""));
         d.putString("endereco", call.getString("endereco", ""));
         d.putDouble("lat", lat);

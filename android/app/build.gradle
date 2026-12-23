@@ -60,7 +60,6 @@ dependencies {
     def navMapbox = '3.10.0'
     implementation "com.mapbox.navigationcore:android:$navMapbox"
     implementation "com.mapbox.navigationcore:ui-maps:$navMapbox"
-    implementation "com.mapbox.navigationcore:voice:$navMapbox"
     implementation "com.mapbox.navigationcore:tripdata:$navMapbox"
     implementation "com.mapbox.navigationcore:ui-components:$navMapbox"
     testImplementation "junit:junit:$junitVersion"
